@@ -553,6 +553,10 @@ installer or production backup: accounts have broad privileges on their own
 test schemas; consistent backups require stopped or coordinated writers; and it
 does not validate Plesk PHP-FPM, web routing, actual permissions or remote
 configuration. CI runs this check before publishing images.
+The runner adapts the two exact historical purchase-request ALTER statements
+to MariaDB's `DROP CONSTRAINT` syntax at execution time. Migration files and
+recorded checksums remain unchanged. The fixture checks the purchase constraint,
+rollback guard, restored supply constraint and subsequent reapplication.
 The source-pinned parser only returns statements; it is not an installer and
 does not check database identity, privileges, emptiness, concurrent writers,
 or backups. A reviewed schema change requires updating its pin and tests; never
