@@ -880,10 +880,24 @@ class MigrationRunner
      */
     private function executableStatements(string $sql): array
     {
-        return array_values(array_filter(
+        $statements = array_values(array_filter(
             $this->splitStatements($sql),
             static fn(string $statement): bool => !preg_match('/^USE\s+/i', $statement)
         ));
+        foreach ($statements as &$statement) {
+            // These exact historical ALTERs use MySQL's DROP CHECK spelling.
+            if (in_array(hash('sha256', $statement), [
+                'ff3c645c9853814207e80376ab13c0e93b6b23eed484961037f8c6514170897a',
+                'b57379490c0eb80fca37e1620f11cb6e03f9a1f289009278765f212b5eb1346f',
+            ], true)
+                && $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
+                && stripos((string)$this->db->getAttribute(PDO::ATTR_SERVER_VERSION), 'mariadb') !== false
+            ) {
+                $statement = str_replace('DROP CHECK request_terms', 'DROP CONSTRAINT request_terms', $statement);
+            }
+        }
+        unset($statement);
+        return $statements;
     }
 
     /**
