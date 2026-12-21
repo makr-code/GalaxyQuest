@@ -227,6 +227,22 @@ unindexed searches or sorts can scan many records. Results are not stored in
 WordPress. Research levels and ownership are sensitive gameplay data; protect
 administrator access and transport.
 
+**NPC colony agents** combines read-only trace/analysis with controlled policy
+CRUD. It reads the 24-hour action aggregate, the latest 100 agent summaries and
+the append-only `npc_colony_agent_decisions` history for the selected
+environment. Filters are literal and bounded; JSON decision details are
+escaped and displayed only through an operator-inspected trace.
+
+Create/restore accepts only an active `npc_engine` colony, derives the parent
+account server-side and uses one of the six allow-listed role policies. Update
+changes specialization, task set and policy budget; Deactivate is a soft
+delete that the runtime scheduler skips; Activate restores it; Requeue clears
+only the decision window so the next eligible batch can evaluate the colony.
+Decision history is never updated or deleted by this panel. Every operation
+requires `manage_options`, an environment-bound nonce, a validated database
+profile and a transaction; arbitrary SQL, parent reassignment and direct
+decision replay are unavailable.
+
 **Content and assets** describes existing responsibilities and integration
 boundaries; it does not enable game changes. Game news uses the separate WordPress Game News plugin.
 Game-state editing, fleet actions and asset administration are not connected to

@@ -53,6 +53,7 @@ $defaultMigrations = [
     __DIR__ . '/sql/migrate_developer_blog_v3.sql',
     __DIR__ . '/sql/migrate_developer_blog_v4.sql',
     __DIR__ . '/sql/migrate_npc_colony_agents_v1.sql',
+    __DIR__ . '/sql/migrate_npc_colony_agents_v2.sql',
 ];
 
 $existingRuntimeSchema = is_existing_runtime_schema($db);

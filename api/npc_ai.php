@@ -21,6 +21,7 @@ require_once __DIR__ . '/../src/Simulation/NpcColonyAgentRegistry.php';
 const NPC_PLAYER_DECISION_PERIOD_SECONDS = 900;
 const NPC_PLAYER_MAX_ROUNDS_PER_TICK = 4;
 const NPC_COLONY_AGENT_BATCH_SIZE = 2048;
+const NPC_COLONY_AGENT_WRITE_BATCH_SIZE = 128;
 const NPC_COLONY_EXPANSION_CAP = 512;
 /** Elapsed-time cap for probability catch-up of global random event subsystems. */
 const WORLD_RANDOM_EVENT_ELAPSED_CAP_SECONDS = 7200;
@@ -671,34 +672,41 @@ function npc_colony_agents_tick_global(PDO $db, bool $force = false): array
         'force' => $force,
         'seeded' => $seeded,
         'evaluated' => count($agents),
+        'write_batches' => 0,
         'actions' => 0,
         'deferred' => 0,
         'by_action' => [],
     ];
-    foreach ($agents as $agent) {
-        $savepoint = 'npc_colony_agent_' . (int)$agent['colony_id'];
+    $chunkCount = 0;
+    foreach (array_chunk($agents, NPC_COLONY_AGENT_WRITE_BATCH_SIZE) as $chunk) {
+        $savepoint = 'npc_colony_agents_' . $chunkCount;
         $ownsTransaction = game_engine_begin_tick_transaction($db, $savepoint);
         try {
-            $decision = npc_colony_agent_decide($db, $agent, $window);
-            $registry->record(
-                (int)$agent['colony_id'],
-                (int)$agent['parent_user_id'],
-                $window,
-                $decision
-            );
-            game_engine_commit_tick_transaction($db, $savepoint, $ownsTransaction);
-            $action = (string)($decision['action'] ?? 'observe');
-            $summary['by_action'][$action] = ($summary['by_action'][$action] ?? 0) + 1;
-            if ($action !== 'observe' && $action !== 'deferred') {
-                $summary['actions']++;
-            } elseif ($action === 'deferred') {
-                $summary['deferred']++;
+            $records = [];
+            foreach ($chunk as $agent) {
+                $decision = npc_colony_agent_decide($db, $agent, $window);
+                $records[] = [
+                    'colony_id' => (int)$agent['colony_id'],
+                    'parent_user_id' => (int)$agent['parent_user_id'],
+                    'summary' => $decision,
+                ];
+                $action = (string)($decision['action'] ?? 'observe');
+                $summary['by_action'][$action] = ($summary['by_action'][$action] ?? 0) + 1;
+                if ($action !== 'observe' && $action !== 'deferred') {
+                    $summary['actions']++;
+                } elseif ($action === 'deferred') {
+                    $summary['deferred']++;
+                }
             }
+            $registry->recordMany($window, $records);
+            game_engine_commit_tick_transaction($db, $savepoint, $ownsTransaction);
+            $chunkCount++;
         } catch (Throwable $error) {
             game_engine_rollback_tick_transaction($db, $savepoint, $ownsTransaction);
             throw $error;
         }
     }
+    $summary['write_batches'] = $chunkCount;
     if (function_exists('app_state_set_int')) {
         app_state_set_int($db, 'npc_colony_agents:last_window', $window);
         app_state_set_int($db, 'npc_colony_agents:last_evaluated', (int)$summary['evaluated']);

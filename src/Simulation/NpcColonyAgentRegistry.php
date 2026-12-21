@@ -105,6 +105,7 @@ final class NpcColonyAgentRegistry
             . 'JOIN colonies c ON c.id=a.colony_id '
             . "JOIN users u ON u.id=a.parent_user_id AND u.control_type='npc_engine' "
             . 'WHERE c.user_id=a.parent_user_id '
+            . 'AND a.enabled=1 '
             . 'AND u.auth_enabled=0 AND u.deleted_at IS NULL '
             . 'AND (a.last_window IS NULL OR a.last_window < ?) '
             . 'ORDER BY COALESCE(a.last_window,0),((a.colony_id + ?) % 13),a.colony_id '
@@ -116,20 +117,90 @@ final class NpcColonyAgentRegistry
 
     public function record(int $colonyId, int $parentUserId, int $window, array $summary): void
     {
-        $statement = $this->db->prepare(
-            'UPDATE npc_colony_agents '
-            . 'SET last_window=?,summary_json=?,updated_at=CURRENT_TIMESTAMP '
-            . 'WHERE colony_id=? AND parent_user_id=?'
+        $this->recordMany($window, [[
+            'colony_id' => $colonyId,
+            'parent_user_id' => $parentUserId,
+            'summary' => $summary,
+        ]]);
+    }
+
+    /** @param list<array{colony_id:int,parent_user_id:int,summary:array<string,mixed>}> $records */
+    public function recordMany(int $window, array $records): void
+    {
+        if ($records === []) {
+            return;
+        }
+        $summaryCases = [];
+        $parentCases = [];
+        $parameters = [$window];
+        $summaryParameters = [];
+        $parentParameters = [];
+        $colonyIds = [];
+        foreach ($records as $record) {
+            $colonyId = (int)$record['colony_id'];
+            $parentUserId = (int)$record['parent_user_id'];
+            if ($colonyId < 1 || $parentUserId < 1 || in_array($colonyId, $colonyIds, true)) {
+                throw new RuntimeException('NPC colony decision batch contains invalid or duplicate identities.');
+            }
+            $summaryCases[] = 'WHEN ? THEN ?';
+            $summaryParameters[] = $colonyId;
+            $summaryParameters[] = json_encode(
+                $record['summary'],
+                JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES
+            );
+            $parentCases[] = 'WHEN ? THEN ?';
+            $parentParameters[] = $colonyId;
+            $parentParameters[] = $parentUserId;
+            $colonyIds[] = $colonyId;
+        }
+        $parameters = array_merge(
+            $parameters,
+            $summaryParameters,
+            $colonyIds,
+            $parentParameters
         );
-        $statement->execute([
-            $window,
-            json_encode($summary, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
-            $colonyId,
-            $parentUserId,
-        ]);
-        if ($statement->rowCount() !== 1) {
+        $statement = $this->db->prepare(
+            'UPDATE npc_colony_agents SET '
+            . 'last_window=?,'
+            . 'summary_json=CASE colony_id ' . implode(' ', $summaryCases) . ' ELSE summary_json END,'
+            . 'updated_at=CURRENT_TIMESTAMP '
+            . 'WHERE colony_id IN (' . implode(',', array_fill(0, count($colonyIds), '?')) . ') '
+            . 'AND parent_user_id=CASE colony_id ' . implode(' ', $parentCases) . ' ELSE -1 END'
+        );
+        $statement->execute($parameters);
+        if ($statement->rowCount() !== count($records)) {
             throw new RuntimeException('NPC colony agent changed ownership during its decision.');
         }
+        $this->appendDecisions($window, $records);
+    }
+
+    /** @param list<array{colony_id:int,parent_user_id:int,summary:array<string,mixed>}> $records */
+    private function appendDecisions(int $window, array $records): void
+    {
+        if ($records === []) {
+            return;
+        }
+        $values = [];
+        $parameters = [];
+        foreach ($records as $record) {
+            $summary = $record['summary'];
+            $values[] = '(?,?,?,?,?,?,?,?)';
+            $parameters[] = (int)$record['colony_id'];
+            $parameters[] = (int)$record['parent_user_id'];
+            $parameters[] = $window;
+            $parameters[] = (string)($summary['specialization'] ?? 'balanced');
+            $parameters[] = (string)($summary['action'] ?? 'observe');
+            $parameters[] = !in_array(($summary['action'] ?? 'observe'), ['observe', 'deferred'], true) ? 1 : 0;
+            $parameters[] = max(0, (int)($summary['remaining_budget_cents'] ?? 0));
+            $parameters[] = json_encode($summary, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        }
+        $statement = $this->db->prepare(
+            'INSERT INTO npc_colony_agent_decisions '
+            . '(colony_id,parent_user_id,decision_window,specialization,action_type,'
+            . 'applied,remaining_budget_cents,details_json) VALUES '
+            . implode(',', $values)
+        );
+        $statement->execute($parameters);
     }
 
     public static function specialization(string $colonyType): string

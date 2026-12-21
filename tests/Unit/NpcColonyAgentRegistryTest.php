@@ -28,8 +28,15 @@ final class NpcColonyAgentRegistryTest extends TestCase
             . ');'
             . 'CREATE TABLE npc_colony_agents ('
             . 'colony_id INTEGER PRIMARY KEY,parent_user_id INTEGER,specialization TEXT,'
-            . 'tasks_json TEXT,hourly_budget_cents INTEGER,last_window INTEGER,summary_json TEXT,'
+            . 'tasks_json TEXT,hourly_budget_cents INTEGER,enabled INTEGER DEFAULT 1,'
+            . 'last_window INTEGER,summary_json TEXT,'
             . 'created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP'
+            . ');'
+            . 'CREATE TABLE npc_colony_agent_decisions ('
+            . 'id INTEGER PRIMARY KEY AUTOINCREMENT,colony_id INTEGER,parent_user_id INTEGER,'
+            . 'decision_window INTEGER,specialization TEXT,action_type TEXT,applied INTEGER,'
+            . 'remaining_budget_cents INTEGER,details_json TEXT,'
+            . 'UNIQUE (colony_id,decision_window)'
             . ');'
             . "INSERT INTO users VALUES (10,'npc_engine',0,NULL),(20,'human',1,NULL);"
             . "INSERT INTO economy_npc_profiles VALUES (10,1,120000);"
@@ -71,8 +78,13 @@ final class NpcColonyAgentRegistryTest extends TestCase
         $manifest = require __DIR__ . '/../../config/migrations_manifest.php';
 
         self::assertContains('migrate_npc_colony_agents_v1.sql', $manifest);
+        self::assertContains('migrate_npc_colony_agents_v2.sql', $manifest);
         self::assertStringContainsString(
             'migrate_npc_colony_agents_v1.sql',
+            (string)file_get_contents(__DIR__ . '/../../setup.php')
+        );
+        self::assertStringContainsString(
+            'migrate_npc_colony_agents_v2.sql',
             (string)file_get_contents(__DIR__ . '/../../setup.php')
         );
     }
@@ -84,14 +96,14 @@ final class NpcColonyAgentRegistryTest extends TestCase
 
         $first = $registry->due(101, 2);
         self::assertCount(2, $first);
-        foreach ($first as $agent) {
-            $registry->record(
-                (int)$agent['colony_id'],
-                (int)$agent['parent_user_id'],
-                101,
-                ['action' => 'observe', 'window' => 101]
-            );
-        }
+        $registry->recordMany(101, array_map(
+            static fn(array $agent): array => [
+                'colony_id' => (int)$agent['colony_id'],
+                'parent_user_id' => (int)$agent['parent_user_id'],
+                'summary' => ['action' => 'observe', 'window' => 101],
+            ],
+            $first
+        ));
 
         $processed = array_map(
             static fn(array $agent): int => (int)$agent['colony_id'],
@@ -105,6 +117,9 @@ final class NpcColonyAgentRegistryTest extends TestCase
         self::assertSame(array_values(array_diff([1, 2, 3, 4], $processed)), $remaining);
         self::assertSame(2, (int)$this->db->query(
             'SELECT COUNT(*) FROM npc_colony_agents WHERE last_window=101'
+        )->fetchColumn());
+        self::assertSame(2, (int)$this->db->query(
+            'SELECT COUNT(*) FROM npc_colony_agent_decisions WHERE decision_window=101'
         )->fetchColumn());
     }
 }

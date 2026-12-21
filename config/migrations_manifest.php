@@ -169,4 +169,5 @@ return [
     'migrate_economy_request_purchase_v1.sql',
     'migrate_trader_transport_return_v1.sql',
     'migrate_npc_colony_agents_v1.sql',
+    'migrate_npc_colony_agents_v2.sql',
 ];

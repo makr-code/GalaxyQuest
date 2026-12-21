@@ -4059,6 +4059,47 @@ final class WordPressGameAdministrationTest extends TestCase
         ];
     }
 
+    public function testNpcAgentMutationNormalizationIsAllowlistedAndBudgetBounded(): void
+    {
+        $valid = gq_game_admin_normalize_npc_agent_mutation([
+            'agent_operation' => 'update',
+            'colony_id' => '42',
+            'specialization' => 'research',
+            'hourly_budget_cents' => '10000000',
+        ]);
+
+        self::assertSame('update', $valid['operation']);
+        self::assertSame(42, $valid['colony_id']);
+        self::assertSame(10000000, $valid['budget']);
+        self::assertSame(
+            ['governance', 'research', 'economy', 'diplomacy'],
+            json_decode($valid['tasks'], true, 512, JSON_THROW_ON_ERROR)
+        );
+        self::assertSame(
+            ['operation' => 'deactivate', 'colony_id' => 42],
+            gq_game_admin_normalize_npc_agent_mutation([
+                'agent_operation' => 'deactivate',
+                'colony_id' => '42',
+            ])
+        );
+        self::assertArrayHasKey('error', gq_game_admin_normalize_npc_agent_mutation([
+            'agent_operation' => 'delete',
+            'colony_id' => '42',
+        ]));
+        self::assertArrayHasKey('error', gq_game_admin_normalize_npc_agent_mutation([
+            'agent_operation' => 'update',
+            'colony_id' => '42',
+            'specialization' => 'unknown',
+            'hourly_budget_cents' => '1',
+        ]));
+        self::assertArrayHasKey('error', gq_game_admin_normalize_npc_agent_mutation([
+            'agent_operation' => 'update',
+            'colony_id' => '42',
+            'specialization' => 'military',
+            'hourly_budget_cents' => '1000000001',
+        ]));
+    }
+
     private function databaseRequest(string $environment, string $database): array
     {
         return [

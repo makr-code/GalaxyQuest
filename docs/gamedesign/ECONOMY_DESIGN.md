@@ -147,13 +147,18 @@ NPC-Budgetkonfiguration; lokale Bestände bleiben zusätzlich verbindlich, es wi
 nicht aus dem Elternkonto erfunden oder verteilt.
 
 Der globale Tick synchronisiert neue NPC-Kolonien idempotent und bewertet je
-Fenster maximal 2.048 fällige Koloniegruppen. Unverarbeitete Gruppen bleiben
+Fenster maximal 2.048 fällige Koloniegruppen, intern in atomaren 128er
+Write-Chunks. Unverarbeitete Gruppen bleiben
 persistiert und rotieren deterministisch in das nächste Fenster. Eine Gruppe
 führt höchstens eine eigene Entscheidung aus: Ausbau, Forschung, Schiffbau,
 Flotten-/Expansionsprüfung oder Diplomatie. Erfolgreiche Kosten werden vor dem
 Schreiben gegen das Gruppenbudget und den Kolonievorrat geprüft; `summary_json`
 bewahrt den letzten Aktionsstatus, damit Force-Wiederholungen denselben
-Kolonie-Akteur nicht erneut im selben Stundenfenster ausführen.
+Kolonie-Akteur nicht erneut im selben Stundenfenster ausführen. Zusätzlich
+schreibt `npc_colony_agent_decisions` jede Entscheidung append-only; der
+WordPress-Operator kann sie nach Trace, Aktion, Eltern-Akteur und Kolonie
+analysieren, ohne den historischen Nachweis beim Ändern einer Agentenrichtlinie
+zu verändern.
 
 Echte Klassenbedürfnisse und freigeschaltete Produktionsrezepte liefern den
 Bruttobedarf für sechs Stunden plus zwei Sicherheitsstunden (Subsistenz: vier).
