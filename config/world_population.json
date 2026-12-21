@@ -1,6 +1,8 @@
 {
-  "version": "living-v1",
-  "satellites_per_faction": 2,
+  "version": "living-v2",
+  "target_total_colonies": 14000,
+  "active_fleets_per_100_colonies": 12,
+  "trade_routes_per_100_colonies": 25,
   "minimum_credits": 500000,
   "trade_interval_hours": 12,
   "fleet_speed_ly_h": 3,

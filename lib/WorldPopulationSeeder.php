@@ -58,6 +58,19 @@ final class WorldPopulationSeeder
         return $result;
     }
 
+    public static function allocateColonyTargets(int $target, int $factionCount): array
+    {
+        if ($target < $factionCount || $factionCount < 1) {
+            throw new InvalidArgumentException('Colony target must provide at least one colony per faction.');
+        }
+        $base = intdiv($target, $factionCount);
+        $remainder = $target % $factionCount;
+        return array_map(
+            static fn(int $index): int => $base + ($index < $remainder ? 1 : 0),
+            array_keys(array_fill(0, $factionCount, true))
+        );
+    }
+
     public function seed(?int $now = null, bool $dryRun = false): array
     {
         $now ??= time();
@@ -66,6 +79,7 @@ final class WorldPopulationSeeder
         $result = [
             'version' => $version,
             'factions' => count($factions),
+            'target_total_colonies' => (int)$this->config['target_total_colonies'],
             'created' => 0,
             'enriched' => 0,
             'reused' => 0,
@@ -76,23 +90,28 @@ final class WorldPopulationSeeder
             'dry_run' => $dryRun,
             'worlds' => [],
         ];
-        foreach ($factions as $faction) {
+        $targets = $factions === [] ? [] : self::allocateColonyTargets(
+            (int)$this->config['target_total_colonies'],
+            count($factions)
+        );
+        foreach ($factions as $index => $faction) {
             $marker = $this->marker($version, (string)$faction['code']);
             if ($this->hasMarker($marker)) {
                 $result['skipped']++;
                 continue;
             }
-            $positions = $this->findSatellitePositions(
-                $faction,
-                (int)$this->config['satellites_per_faction']
-            );
+            $existingColonies = $this->ownedColonyCount((int)$faction['user_id']);
+            $satellites = max(0, $targets[$index] - $existingColonies);
+            $positions = $satellites > 0
+                ? $this->findSatellitePositions($faction, $satellites, $dryRun)
+                : [];
             if ($dryRun) {
                 $result['worlds'][] = [
                     'code' => (string)$faction['code'],
                     'faction_id' => (int)$faction['faction_id'],
-                    'colonies' => 1 + count($positions),
-                    'fleets' => 1,
-                    'trade_routes' => 1,
+                    'colonies' => $targets[$index],
+                    'fleets' => $this->fleetTarget($targets[$index]),
+                    'trade_routes' => $this->tradeRouteTarget($targets[$index]),
                 ];
                 continue;
             }
@@ -114,9 +133,14 @@ final class WorldPopulationSeeder
         if (!is_string($version) || !preg_match('/^[a-z0-9_.-]{1,20}$/', $version)) {
             throw new InvalidArgumentException('World population version is invalid.');
         }
-        $satellites = $config['satellites_per_faction'] ?? null;
-        if (!is_int($satellites) || $satellites < 1 || $satellites > 4) {
-            throw new InvalidArgumentException('World population requires one to four satellites per faction.');
+        $targetColonies = $config['target_total_colonies'] ?? null;
+        if (!is_int($targetColonies) || $targetColonies < 32 || $targetColonies > 100000) {
+            throw new InvalidArgumentException('World population target must be between 32 and 100000 colonies.');
+        }
+        foreach (['active_fleets_per_100_colonies', 'trade_routes_per_100_colonies'] as $key) {
+            if (!isset($config[$key]) || !is_int($config[$key]) || $config[$key] < 0 || $config[$key] > 100) {
+                throw new InvalidArgumentException('World population ratio is invalid: ' . $key);
+            }
         }
         foreach (['military', 'trade', 'science', 'pirate', 'ancient'] as $type) {
             $profile = $config['profiles'][$type] ?? null;
@@ -124,7 +148,7 @@ final class WorldPopulationSeeder
                 !is_array($profile)
                 || !in_array($profile['capital_type'] ?? null, array_keys($config['population'] ?? []), true)
                 || !is_array($profile['satellite_types'] ?? null)
-                || count($profile['satellite_types']) < $satellites
+                || $profile['satellite_types'] === []
                 || !isset($profile['economic_profile'], $profile['trader_strategy'], $profile['research_level'])
             ) {
                 throw new InvalidArgumentException('World population profile is invalid: ' . $type);
@@ -174,46 +198,69 @@ final class WorldPopulationSeeder
         return $factions;
     }
 
-    private function findSatellitePositions(array $faction, int $count): array
+    private function findSatellitePositions(array $faction, int $count, bool $dryRun): array
     {
+        $bootstrap = galaxy_bootstrap_config();
+        $firstGalaxy = (int)$bootstrap['initial_galaxy_index'];
+        $lastGalaxy = $firstGalaxy + (int)$bootstrap['initial_galaxy_count'] - 1;
         $statement = $this->db->prepare(
-            'SELECT p.galaxy,p.`system`,p.position,p.id AS planet_id,'
+            'SELECT s.galaxy_index AS galaxy,s.system_index AS `system`,s.x_ly,s.y_ly,s.z_ly,'
             . 'POW(s.x_ly-?,2)+POW(s.y_ly-?,2)+POW(s.z_ly-?,2) AS distance_sq '
-            . 'FROM planets p '
-            . 'JOIN star_systems s ON s.galaxy_index=p.galaxy AND s.system_index=p.`system` '
-            . 'JOIN celestial_bodies body ON body.galaxy_index=p.galaxy '
-            . 'AND body.system_index=p.`system` AND body.position=p.position '
-            . "AND body.body_type='planet' AND body.parent_body_type='star' "
-            . 'WHERE p.galaxy=? AND body.can_colonize=1 '
-            . 'AND p.`system`<>? '
+            . 'FROM star_systems s '
+            . 'WHERE s.galaxy_index BETWEEN ? AND ? '
+            . 'AND (s.galaxy_index<>? OR s.system_index<>?) '
             . 'AND NOT EXISTS ('
             . 'SELECT 1 FROM colonies c JOIN celestial_bodies cb ON cb.id=c.body_id '
-            . 'WHERE cb.galaxy_index=p.galaxy AND cb.system_index=p.`system` AND cb.position=p.position'
+            . 'WHERE cb.galaxy_index=s.galaxy_index AND cb.system_index=s.system_index'
             . ') '
-            . 'AND NOT EXISTS ('
-            . 'SELECT 1 FROM registration_drafts d '
-            . 'WHERE d.planet_id=p.id AND d.expires_at>UTC_TIMESTAMP()'
-            . ') '
-            . 'ORDER BY distance_sq,p.`system`,p.position LIMIT ?'
+            . 'ORDER BY distance_sq,s.system_index LIMIT ?'
         );
         $statement->execute([
             $faction['x_ly'], $faction['y_ly'], $faction['z_ly'],
-            $faction['galaxy'], $faction['system'], $count * 8,
+            $firstGalaxy, $lastGalaxy, $faction['galaxy'], $faction['system'], $count * 12,
         ]);
         $positions = [];
-        $occupiedSystems = [];
+        $seeder = new FactionHomeworldSeeder($this->db);
         foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $systemKey = (int)$row['galaxy'] . ':' . (int)$row['system'];
-            if (isset($occupiedSystems[$systemKey])) {
+            $galaxy = (int)$row['galaxy'];
+            $system = (int)$row['system'];
+            $generated = generate_star_system($galaxy, $system);
+            $planet = null;
+            foreach ($generated['planets'] as $candidate) {
+                if (!empty($candidate['can_colonize'])) {
+                    $planet = $candidate;
+                    break;
+                }
+            }
+            if ($planet === null) {
                 continue;
             }
-            $occupiedSystems[$systemKey] = true;
-            $positions[] = [
-                'galaxy' => (int)$row['galaxy'],
-                'system' => (int)$row['system'],
-                'position' => (int)$row['position'],
-                'planet_id' => (int)$row['planet_id'],
+            $position = [
+                'galaxy' => $galaxy,
+                'system' => $system,
+                'position' => (int)$planet['position'],
             ];
+            if (!$dryRun) {
+                $seeder->prepareSystem($galaxy, $system);
+                $planetRow = $this->db->prepare(
+                    'SELECT p.id FROM planets p '
+                    . 'WHERE p.galaxy=? AND p.`system`=? AND p.position=?'
+                );
+                $planetRow->execute([$galaxy, $system, $position['position']]);
+                $planetId = (int)$planetRow->fetchColumn();
+                if ($planetId < 1) {
+                    throw new RuntimeException('Prepared colony planet is missing: ' . $galaxy . ':' . $system);
+                }
+                $reserved = $this->db->prepare(
+                    'SELECT token FROM registration_drafts WHERE planet_id=? AND expires_at>UTC_TIMESTAMP() LIMIT 1'
+                );
+                $reserved->execute([$planetId]);
+                if ($reserved->fetchColumn() !== false) {
+                    continue;
+                }
+                $position['planet_id'] = $planetId;
+            }
+            $positions[] = $position;
             if (count($positions) === $count) {
                 break;
             }
@@ -247,7 +294,7 @@ final class WorldPopulationSeeder
             $this->enrichColony($homeworldId, (string)$profile['capital_type'], $now);
             $colonyIds = [$homeworldId];
             foreach ($positions as $index => $position) {
-                $type = (string)$profile['satellite_types'][$index];
+                $type = (string)$profile['satellite_types'][$index % count($profile['satellite_types'])];
                 $name = $this->satelliteName((string)$faction['name'], $type, $index);
                 $existing = $db->prepare('SELECT id FROM colonies WHERE user_id=? AND name=? LIMIT 1');
                 $existing->execute([$userId, $name]);
@@ -260,6 +307,7 @@ final class WorldPopulationSeeder
                         $name,
                         $position,
                         null,
+                        false,
                         false
                     );
                     $coloniesCreated++;
@@ -270,14 +318,12 @@ final class WorldPopulationSeeder
             $this->seedResearch($userId, (int)$profile['research_level']);
             $this->seedTrader($factionId, $userId, $homeworldId, $profile);
             $this->seedEconomyProfile($userId, $homeworldId, $profile);
-            $fleetCount = $this->seedFleet($userId, $colonyIds[1], $homeworldId, $now);
-            $routeCount = $this->seedTradeRoute($userId, $colonyIds[1], $homeworldId, $now);
-            foreach ($colonyIds as $colonyId) {
-                (new OnDemandEconomy($db))->settle($colonyId, $userId, $now, true);
-            }
+            $fleetCount = $this->seedFleets($userId, $colonyIds, $now);
+            $routeCount = $this->seedTradeRoutes($userId, $colonyIds, $now);
+            (new OnDemandEconomy($db))->settle($homeworldId, $userId, $now, true);
             $summary = json_encode([
                 'seeded_at' => $now,
-                'colonies' => $colonyIds,
+                'colonies' => count($colonyIds),
                 'fleet' => $fleetCount,
                 'route' => $routeCount,
             ], JSON_THROW_ON_ERROR);
@@ -452,6 +498,26 @@ final class WorldPopulationSeeder
         return 1;
     }
 
+    private function seedFleets(int $userId, array $colonyIds, int $now): int
+    {
+        $target = min(count($colonyIds) - 1, $this->fleetTarget(count($colonyIds)));
+        $created = 0;
+        for ($index = 0; $index < $target; $index++) {
+            $sourceIndex = 1 + $index % (count($colonyIds) - 1);
+            $targetIndex = ($sourceIndex + 7) % count($colonyIds);
+            if ($targetIndex === $sourceIndex) {
+                $targetIndex = 0;
+            }
+            $created += $this->seedFleet(
+                $userId,
+                (int)$colonyIds[$sourceIndex],
+                (int)$colonyIds[$targetIndex],
+                $now
+            );
+        }
+        return $created;
+    }
+
     private function seedTradeRoute(int $userId, int $sourceColonyId, int $targetColonyId, int $now): int
     {
         $payload = ['metal' => 5000.0, 'food' => 1000.0];
@@ -474,6 +540,30 @@ final class WorldPopulationSeeder
             gmdate('Y-m-d H:i:s', $now - intdiv($interval, 2) * 3600),
         ]);
         return 1;
+    }
+
+    private function seedTradeRoutes(int $userId, array $colonyIds, int $now): int
+    {
+        $target = min(
+            count($colonyIds) * (count($colonyIds) - 1),
+            $this->tradeRouteTarget(count($colonyIds))
+        );
+        $created = 0;
+        for ($index = 0; $index < $target; $index++) {
+            $sourceIndex = 1 + $index % (count($colonyIds) - 1);
+            $offset = 1 + intdiv($index, count($colonyIds) - 1);
+            $targetIndex = ($sourceIndex + $offset) % count($colonyIds);
+            if ($targetIndex === $sourceIndex) {
+                $targetIndex = ($targetIndex + 1) % count($colonyIds);
+            }
+            $created += $this->seedTradeRoute(
+                $userId,
+                (int)$colonyIds[$sourceIndex],
+                (int)$colonyIds[$targetIndex],
+                $now
+            );
+        }
+        return $created;
     }
 
     private function colonyNode(int $colonyId): array
@@ -524,9 +614,27 @@ final class WorldPopulationSeeder
             'industrial' => 'Industrial Ring',
             'research' => 'Research Enclave',
             'agricultural' => 'Agri World',
-            default => 'Forward Colony ' . ($index + 1),
+            default => 'Forward Colony',
         };
-        return mb_substr($factionName . ' ' . $suffix, 0, 64);
+        $number = str_pad((string)($index + 1), 4, '0', STR_PAD_LEFT);
+        return mb_substr($factionName . ' ' . $suffix, 0, 59) . ' ' . $number;
+    }
+
+    private function ownedColonyCount(int $userId): int
+    {
+        $statement = $this->db->prepare('SELECT COUNT(*) FROM colonies WHERE user_id=?');
+        $statement->execute([$userId]);
+        return (int)$statement->fetchColumn();
+    }
+
+    private function fleetTarget(int $colonies): int
+    {
+        return (int)ceil($colonies * (int)$this->config['active_fleets_per_100_colonies'] / 100);
+    }
+
+    private function tradeRouteTarget(int $colonies): int
+    {
+        return (int)ceil($colonies * (int)$this->config['trade_routes_per_100_colonies'] / 100);
     }
 
     private function marker(string $version, string $code): string

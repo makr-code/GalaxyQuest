@@ -288,7 +288,8 @@ final class FactionHomeworldSeeder {
         string $name,
         array $position,
         ?array $starter = null,
-        bool $isHomeworld = true
+        bool $isHomeworld = true,
+        bool $seedAssets = true
     ): int {
         $stmt = $this->db->prepare('SELECT id FROM planets WHERE galaxy = ? AND `system` = ? AND position = ?');
         $stmt->execute([$position['galaxy'], $position['system'], $position['position']]);
@@ -297,7 +298,15 @@ final class FactionHomeworldSeeder {
         return PlanetReservation::withLock(
             $this->db,
             $planetId,
-            function () use ($userId, $name, $position, $starter, $planetId, $isHomeworld): int {
+            function () use (
+                $userId,
+                $name,
+                $position,
+                $starter,
+                $planetId,
+                $isHomeworld,
+                $seedAssets
+            ): int {
                 if (PlanetReservation::isReserved($this->db, $planetId)) {
                     throw new RuntimeException('Homeworld is reserved for a registration draft.', 409);
                 }
@@ -309,7 +318,8 @@ final class FactionHomeworldSeeder {
                         $name,
                         $position,
                         $starter,
-                        $isHomeworld
+                        $isHomeworld,
+                        $seedAssets
                     );
                     if ($ownTransaction) $this->db->commit();
                     return $colonyId;
@@ -326,7 +336,8 @@ final class FactionHomeworldSeeder {
         string $name,
         array $position,
         ?array $starter,
-        bool $isHomeworld
+        bool $isHomeworld,
+        bool $seedAssets
     ): int {
         $g = $position['galaxy'];
         $s = $position['system'];
@@ -384,7 +395,9 @@ final class FactionHomeworldSeeder {
                 $population['max_population'], $population['happiness'], $population['public_services'], $colonyId,
             ]);
         }
-        $this->seedAssets($userId, $colonyId, $starter);
+        if ($seedAssets) {
+            $this->seedAssets($userId, $colonyId, $starter);
+        }
         return $colonyId;
     }
 

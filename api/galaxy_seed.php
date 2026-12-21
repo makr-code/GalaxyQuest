@@ -12,6 +12,7 @@ function galaxy_bootstrap_config(): array {
     $cfg = galaxy_config();
     $defaults = [
         'initial_galaxy_index' => 1,
+        'initial_galaxy_count' => 1,
         'initial_systems' => min(25000, galaxy_system_limit()),
         'auto_seed_batch_size' => 250,
         'per_user_systems' => 50,
@@ -21,6 +22,13 @@ function galaxy_bootstrap_config(): array {
     $bootstrap = is_array($cfg['bootstrap'] ?? null) ? $cfg['bootstrap'] : [];
     $merged = array_replace($defaults, $bootstrap);
     $merged['initial_galaxy_index'] = max(1, min(GALAXY_MAX, (int)$merged['initial_galaxy_index']));
+    $merged['initial_galaxy_count'] = max(
+        1,
+        min(
+            GALAXY_MAX - $merged['initial_galaxy_index'] + 1,
+            (int)$merged['initial_galaxy_count']
+        )
+    );
     $merged['initial_systems'] = max(0, min(galaxy_system_limit(), (int)$merged['initial_systems']));
     $merged['auto_seed_batch_size'] = max(1, (int)$merged['auto_seed_batch_size']);
     $merged['per_user_systems'] = max(0, (int)$merged['per_user_systems']);
@@ -1206,14 +1214,107 @@ function cache_generated_system_rows(PDO $db, int $galaxyIdx, int $systemIdx, bo
     return $system;
 }
 
-function ensure_galaxy_bootstrap_progress(PDO $db, bool $forceComplete = false): array {
+function cache_generated_star_metadata_batch(
+    PDO $db,
+    int $galaxyIdx,
+    int $startSystem,
+    int $endSystem
+): int {
+    if ($endSystem < $startSystem) {
+        return 0;
+    }
+    $columns = [
+        'galaxy_index', 'system_index', 'x_ly', 'y_ly', 'z_ly',
+        'galactic_radius_ly', 'galactic_theta_rad', 'galactic_height_ly',
+        'spectral_class', 'subtype', 'luminosity_class', 'mass_solar', 'radius_solar',
+        'temperature_k', 'luminosity_solar', 'age_gyr', 'metallicity_z', 'stellar_type',
+        'is_binary', 'is_circumbinary', 'companion_stellar_type', 'companion_spectral_class',
+        'companion_subtype', 'companion_luminosity_class', 'companion_mass_solar',
+        'companion_radius_solar', 'companion_temperature_k', 'companion_luminosity_solar',
+        'companion_separation_au', 'companion_eccentricity', 'stability_critical_au',
+        'hz_inner_au', 'hz_outer_au', 'frost_line_au', 'name', 'catalog_name', 'planet_count',
+    ];
+    $rows = [];
+    $values = [];
+    for ($systemIndex = $startSystem; $systemIndex <= $endSystem; $systemIndex++) {
+        $system = generate_star_system_metadata($galaxyIdx, $systemIndex);
+        $rows[] = '(' . implode(',', array_fill(0, count($columns), '?')) . ')';
+        array_push(
+            $values,
+            $galaxyIdx,
+            $systemIndex,
+            $system['x_ly'],
+            $system['y_ly'],
+            $system['z_ly'],
+            $system['galactic_radius_ly'] ?? null,
+            $system['galactic_theta_rad'] ?? null,
+            $system['galactic_height_ly'] ?? null,
+            $system['spectral_class'],
+            $system['subtype'],
+            $system['luminosity_class'],
+            $system['mass_solar'],
+            $system['radius_solar'],
+            $system['temperature_k'],
+            $system['luminosity_solar'],
+            $system['age_gyr'] ?? 0.0,
+            $system['metallicity_z'] ?? 0.02,
+            $system['stellar_type'] ?? 'main_sequence',
+            !empty($system['is_binary']) ? 1 : 0,
+            !empty($system['is_circumbinary']) ? 1 : 0,
+            $system['companion_stellar_type'] ?? null,
+            $system['companion_spectral_class'] ?? null,
+            $system['companion_subtype'] ?? null,
+            $system['companion_luminosity_class'] ?? null,
+            $system['companion_mass_solar'] ?? null,
+            $system['companion_radius_solar'] ?? null,
+            $system['companion_temperature_k'] ?? null,
+            $system['companion_luminosity_solar'] ?? null,
+            $system['companion_separation_au'] ?? null,
+            $system['companion_eccentricity'] ?? null,
+            $system['stability_critical_au'] ?? null,
+            $system['hz_inner_au'],
+            $system['hz_outer_au'],
+            $system['frost_line_au'],
+            $system['name'],
+            $system['catalog_name'] ?? $system['name'],
+            0
+        );
+    }
+    $ownsTransaction = !$db->inTransaction();
+    if ($ownsTransaction) {
+        $db->beginTransaction();
+    }
+    try {
+        $statement = $db->prepare(
+            'INSERT IGNORE INTO star_systems (`' . implode('`,`', $columns) . '`) VALUES '
+            . implode(',', $rows)
+        );
+        $statement->execute($values);
+        $inserted = $statement->rowCount();
+        if ($ownsTransaction) {
+            $db->commit();
+        }
+        return $inserted;
+    } catch (Throwable $error) {
+        if ($ownsTransaction && $db->inTransaction()) {
+            $db->rollBack();
+        }
+        throw $error;
+    }
+}
+
+function ensure_galaxy_bootstrap_progress(
+    PDO $db,
+    bool $forceComplete = false,
+    ?int $galaxyOverride = null
+): array {
     ensure_star_system_columns($db);
     ensure_binary_systems_table($db);
     ensure_pve_factions_seed($db);
     ensure_diplomacy_initialized($db);
 
     $cfg = galaxy_bootstrap_config();
-    $galaxyIdx = (int)$cfg['initial_galaxy_index'];
+    $galaxyIdx = $galaxyOverride ?? (int)$cfg['initial_galaxy_index'];
     $targetSystems = (int)$cfg['initial_systems'];
 
     if ($targetSystems <= 0) {
@@ -1221,7 +1322,7 @@ function ensure_galaxy_bootstrap_progress(PDO $db, bool $forceComplete = false):
     }
 
     $bodyBackfilled = 0;
-    if ($forceComplete) {
+    if ($forceComplete && (bool)$cfg['seed_planets']) {
         $bodyBackfillKey = 'galaxy_body_catalog:' . $galaxyIdx . ':backfilled_through';
         $bodyBackfilledThrough = app_state_get_int($db, $bodyBackfillKey, 0);
         if ($bodyBackfilledThrough < $targetSystems) {
@@ -1270,13 +1371,22 @@ function ensure_galaxy_bootstrap_progress(PDO $db, bool $forceComplete = false):
     );
     for ($batchStart = $lastSeeded + 1; $batchStart <= $endSystem; $batchStart += $checkpointBatchSize) {
         $batchEnd = min($endSystem, $batchStart + $checkpointBatchSize - 1);
-        for ($systemIdx = $batchStart; $systemIdx <= $batchEnd; $systemIdx++) {
-            $existingSystem->execute([$galaxyIdx, $systemIdx]);
-            if ($existingSystem->fetchColumn() !== false) {
-                continue;
+        if ((bool)$cfg['seed_planets']) {
+            for ($systemIdx = $batchStart; $systemIdx <= $batchEnd; $systemIdx++) {
+                $existingSystem->execute([$galaxyIdx, $systemIdx]);
+                if ($existingSystem->fetchColumn() !== false) {
+                    continue;
+                }
+                cache_generated_system($db, $galaxyIdx, $systemIdx, true);
+                $seededCount++;
             }
-            cache_generated_system($db, $galaxyIdx, $systemIdx, (bool)$cfg['seed_planets']);
-            $seededCount++;
+        } else {
+            $seededCount += cache_generated_star_metadata_batch(
+                $db,
+                $galaxyIdx,
+                $batchStart,
+                $batchEnd
+            );
         }
         app_state_set_int($db, $stateKey, $batchEnd);
     }
