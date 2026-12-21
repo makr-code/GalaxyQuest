@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use GalaxyQuest\Setup\WorldPopulationSeeder;
+
 if (PHP_SAPI !== 'cli') {
     http_response_code(403);
     exit('setup.php must be run from CLI.');
@@ -12,6 +14,7 @@ require_once __DIR__ . '/api/galaxy_seed.php';
 require_once __DIR__ . '/api/game_engine.php';
 require_once __DIR__ . '/api/character_profile_generator.php';
 require_once __DIR__ . '/lib/FactionHomeworldSeeder.php';
+require_once __DIR__ . '/lib/WorldPopulationSeeder.php';
 
 $opts = parse_setup_options($argv);
 if ($opts['help']) {
@@ -71,6 +74,7 @@ $defaultIdentityResult = null;
 $bootstrapResult = null;
 $npcSeedResult = null;
 $factionWorldResult = null;
+$worldPopulationResult = null;
 
 try {
     $factionWorlds = FactionHomeworldSeeder::configuredWorlds(
@@ -126,12 +130,29 @@ try {
             $npcSeedResult = seed_relevant_npcs($db, $opts['npcCount'], $opts['npcProfiles']);
         }
     }
+
+    if (!$opts['skipPopulation']) {
+        $populationConfig = WorldPopulationSeeder::loadConfiguration(
+            __DIR__ . '/config/world_population.json'
+        );
+        $worldPopulationResult = (new WorldPopulationSeeder($db, $populationConfig))
+            ->seed(time(), $opts['dryRun']);
+    }
 } catch (Throwable $e) {
     fwrite(STDERR, "[setup] ERROR: " . $e->getMessage() . "\n");
     exit(1);
 }
 
-print_summary($migrationsRun, $totalStatements, $defaultIdentityResult, $bootstrapResult, $npcSeedResult, $opts, $factionWorldResult);
+print_summary(
+    $migrationsRun,
+    $totalStatements,
+    $defaultIdentityResult,
+    $bootstrapResult,
+    $npcSeedResult,
+    $opts,
+    $factionWorldResult,
+    $worldPopulationResult
+);
 exit(0);
 
 function parse_setup_options(array $argv): array
@@ -146,6 +167,7 @@ function parse_setup_options(array $argv): array
         'npcCount' => 12,
         'npcProfiles' => false,
         'skipFactionWorlds' => false,
+        'skipPopulation' => false,
     ];
 
     foreach ($argv as $arg) {
@@ -165,14 +187,23 @@ function parse_setup_options(array $argv): array
             $opts['skipBootstrap'] = true;
             $opts['skipFactionWorlds'] = true;
             $opts['skipNpcSeed'] = true;
+            $opts['skipPopulation'] = true;
         } elseif ($arg === '--homeworlds-only') {
             $opts['skipMigrations'] = true;
             $opts['skipBootstrap'] = true;
             $opts['skipNpcSeed'] = true;
+            $opts['skipPopulation'] = true;
+        } elseif ($arg === '--population-only') {
+            $opts['skipMigrations'] = true;
+            $opts['skipBootstrap'] = true;
+            $opts['skipNpcSeed'] = true;
+            $opts['skipFactionWorlds'] = true;
         } elseif ($arg === '--regen-galaxy') {
             $opts['regenGalaxy'] = true;
         } elseif ($arg === '--skip-npc-seed') {
             $opts['skipNpcSeed'] = true;
+        } elseif ($arg === '--skip-population') {
+            $opts['skipPopulation'] = true;
         } elseif (preg_match('/^--npc-count=(\d+)$/', $arg, $m)) {
             $opts['npcCount'] = max(0, (int)$m[1]);
         } elseif ($arg === '--npc-profiles') {
@@ -195,7 +226,9 @@ function print_help(): void
     echo "  --bootstrap-only    Warm galaxy and seed homeworlds/NPCs without running migrations.\n";
     echo "  --migrations-only   Run only SQL migrations.\n";
     echo "  --homeworlds-only   Ensure faction capitals/footholds on an already migrated database.\n";
+    echo "  --population-only   Populate the existing faction civilizations without other setup work.\n";
     echo "  --skip-npc-seed     Skip relevant NPC account seeding.\n";
+    echo "  --skip-population   Skip civilization colonies, fleets and trade initialization.\n";
     echo "  --npc-count=N       Number of relevant NPC accounts to ensure (default: 12).\n";
     echo "  --npc-profiles      Also generate NPC character profiles during setup.\n";
     echo "  --dry-run           Show what would run without changing DB state.\n";
@@ -205,6 +238,7 @@ function print_help(): void
     echo "  php setup.php --regen-galaxy\n";
     echo "  php setup.php --migrations-only\n";
     echo "  php setup.php --npc-count=20 --npc-profiles\n";
+    echo "  php setup.php --population-only\n";
 }
 
 function execute_sql_file(PDO $db, string $sqlFile, bool $dryRun = false): int
@@ -337,7 +371,16 @@ function split_sql_statements(string $sql): array
     return $parts;
 }
 
-function print_summary(array $migrationsRun, int $totalStatements, ?array $defaultIdentityResult, ?array $bootstrapResult, ?array $npcSeedResult, array $opts, ?array $factionWorldResult): void
+function print_summary(
+    array $migrationsRun,
+    int $totalStatements,
+    ?array $defaultIdentityResult,
+    ?array $bootstrapResult,
+    ?array $npcSeedResult,
+    array $opts,
+    ?array $factionWorldResult,
+    ?array $worldPopulationResult = null
+): void
 {
     echo "\n[setup] Summary\n";
 
@@ -401,6 +444,20 @@ function print_summary(array $migrationsRun, int $totalStatements, ?array $defau
             . ", homeworlds_created=" . (int)($npcSeedResult['homeworlds_created'] ?? 0)
             . ", total_npc_users=" . (int)($npcSeedResult['total_npc_users'] ?? 0)
             . "\n";
+    }
+
+    if ($worldPopulationResult === null) {
+        echo "- Civilization population: skipped\n";
+    } elseif (!empty($worldPopulationResult['dry_run'])) {
+        echo '- Civilization population: dry-run (version=' . $worldPopulationResult['version']
+            . ', factions=' . $worldPopulationResult['factions'] . ")\n";
+    } else {
+        echo '- Civilization population: version=' . $worldPopulationResult['version']
+            . ', created=' . $worldPopulationResult['created']
+            . ', skipped=' . $worldPopulationResult['skipped']
+            . ', colonies_created=' . $worldPopulationResult['colonies_created']
+            . ', fleets_created=' . $worldPopulationResult['fleets_created']
+            . ', trade_routes_created=' . $worldPopulationResult['trade_routes_created'] . "\n";
     }
 
     if ($opts['regenGalaxy']) {

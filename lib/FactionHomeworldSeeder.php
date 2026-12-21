@@ -283,29 +283,51 @@ final class FactionHomeworldSeeder {
         return $worlds;
     }
 
-    public function createColony(int $userId, string $name, array $position, ?array $starter = null): int {
+    public function createColony(
+        int $userId,
+        string $name,
+        array $position,
+        ?array $starter = null,
+        bool $isHomeworld = true
+    ): int {
         $stmt = $this->db->prepare('SELECT id FROM planets WHERE galaxy = ? AND `system` = ? AND position = ?');
         $stmt->execute([$position['galaxy'], $position['system'], $position['position']]);
         $planetId = (int)$stmt->fetchColumn();
         if (!$planetId) throw new RuntimeException('Homeworld planet is not prepared.', 503);
-        return PlanetReservation::withLock($this->db, $planetId, function () use ($userId, $name, $position, $starter, $planetId): int {
-        if (PlanetReservation::isReserved($this->db, $planetId)) {
-            throw new RuntimeException('Homeworld is reserved for a registration draft.', 409);
-        }
-        $ownTransaction = !$this->db->inTransaction();
-        if ($ownTransaction) $this->db->beginTransaction();
-        try {
-            $colonyId = $this->createColonyRows($userId, $name, $position, $starter);
-            if ($ownTransaction) $this->db->commit();
-            return $colonyId;
-        } catch (Throwable $error) {
-            if ($ownTransaction && $this->db->inTransaction()) $this->db->rollBack();
-            throw $error;
-        }
-        });
+        return PlanetReservation::withLock(
+            $this->db,
+            $planetId,
+            function () use ($userId, $name, $position, $starter, $planetId, $isHomeworld): int {
+                if (PlanetReservation::isReserved($this->db, $planetId)) {
+                    throw new RuntimeException('Homeworld is reserved for a registration draft.', 409);
+                }
+                $ownTransaction = !$this->db->inTransaction();
+                if ($ownTransaction) $this->db->beginTransaction();
+                try {
+                    $colonyId = $this->createColonyRows(
+                        $userId,
+                        $name,
+                        $position,
+                        $starter,
+                        $isHomeworld
+                    );
+                    if ($ownTransaction) $this->db->commit();
+                    return $colonyId;
+                } catch (Throwable $error) {
+                    if ($ownTransaction && $this->db->inTransaction()) $this->db->rollBack();
+                    throw $error;
+                }
+            }
+        );
     }
 
-    private function createColonyRows(int $userId, string $name, array $position, ?array $starter): int {
+    private function createColonyRows(
+        int $userId,
+        string $name,
+        array $position,
+        ?array $starter,
+        bool $isHomeworld
+    ): int {
         $g = $position['galaxy'];
         $s = $position['system'];
         $p = $position['position'];
@@ -347,8 +369,8 @@ final class FactionHomeworldSeeder {
             'INSERT INTO colonies
              (planet_id, body_id, user_id, name, colony_type, is_homeworld, metal, crystal, deuterium,
               rare_earth, food, energy, population, max_population, happiness, public_services)
-             VALUES (?, ?, ?, ?, \'industrial\', 1, 1200, 800, 500, 0, 500, 30, 220, 850, 68, 30)'
-        )->execute([(int)$planet['id'], $bodyId, $userId, $name]);
+             VALUES (?, ?, ?, ?, \'industrial\', ?, 1200, 800, 500, 0, 500, 30, 220, 850, 68, 30)'
+        )->execute([(int)$planet['id'], $bodyId, $userId, $name, (int)$isHomeworld]);
         $colonyId = (int)$this->db->lastInsertId();
         if ($starter !== null) {
             $resources = $starter['resources'];
