@@ -1,0 +1,101 @@
+{
+  "version": "living-v2",
+  "target_total_colonies": 14000,
+  "active_fleets_per_100_colonies": 12,
+  "trade_routes_per_100_colonies": 25,
+  "minimum_credits": 500000,
+  "trade_interval_hours": 12,
+  "fleet_speed_ly_h": 3,
+  "fleet_departure_seconds_ago": 900,
+  "minimum_fleet_duration_seconds": 7200,
+  "profiles": {
+    "military": {
+      "capital_type": "military",
+      "satellite_types": ["mining", "industrial"],
+      "economic_profile": "industry",
+      "trader_strategy": "stabilize",
+      "trader_specialization": "military_equipment",
+      "research_level": 4
+    },
+    "trade": {
+      "capital_type": "balanced",
+      "satellite_types": ["industrial", "agricultural"],
+      "economic_profile": "trade",
+      "trader_strategy": "volume",
+      "trader_specialization": "consumer_goods",
+      "research_level": 3
+    },
+    "science": {
+      "capital_type": "research",
+      "satellite_types": ["mining", "research"],
+      "economic_profile": "trade",
+      "trader_strategy": "profit_max",
+      "trader_specialization": "research_kits",
+      "research_level": 6
+    },
+    "pirate": {
+      "capital_type": "military",
+      "satellite_types": ["mining", "industrial"],
+      "economic_profile": "subsistence",
+      "trader_strategy": "profit_max",
+      "trader_specialization": "reactor_fuel",
+      "research_level": 3
+    },
+    "ancient": {
+      "capital_type": "research",
+      "satellite_types": ["agricultural", "mining"],
+      "economic_profile": "agriculture",
+      "trader_strategy": "stabilize",
+      "trader_specialization": "quantum_circuits",
+      "research_level": 7
+    }
+  },
+  "population": {
+    "balanced": 5000,
+    "mining": 3000,
+    "industrial": 6500,
+    "research": 5500,
+    "agricultural": 4500,
+    "military": 7000
+  },
+  "population_weights": {
+    "balanced": {"colonist": 55, "citizen": 25, "specialist": 15, "elite": 4, "transcendent": 1},
+    "mining": {"colonist": 72, "citizen": 20, "specialist": 7, "elite": 1, "transcendent": 0},
+    "industrial": {"colonist": 62, "citizen": 23, "specialist": 12, "elite": 3, "transcendent": 0},
+    "research": {"colonist": 35, "citizen": 25, "specialist": 25, "elite": 10, "transcendent": 5},
+    "agricultural": {"colonist": 70, "citizen": 23, "specialist": 6, "elite": 1, "transcendent": 0},
+    "military": {"colonist": 55, "citizen": 25, "specialist": 15, "elite": 5, "transcendent": 0}
+  },
+  "resources": {
+    "balanced": {"metal": 80000, "crystal": 65000, "deuterium": 45000, "rare_earth": 12000, "food": 50000, "energy": 900},
+    "mining": {"metal": 160000, "crystal": 70000, "deuterium": 35000, "rare_earth": 32000, "food": 24000, "energy": 650},
+    "industrial": {"metal": 110000, "crystal": 90000, "deuterium": 70000, "rare_earth": 24000, "food": 36000, "energy": 1200},
+    "research": {"metal": 65000, "crystal": 120000, "deuterium": 65000, "rare_earth": 28000, "food": 30000, "energy": 1100},
+    "agricultural": {"metal": 35000, "crystal": 26000, "deuterium": 30000, "rare_earth": 6000, "food": 120000, "energy": 700},
+    "military": {"metal": 120000, "crystal": 85000, "deuterium": 90000, "rare_earth": 18000, "food": 42000, "energy": 1000}
+  },
+  "buildings": {
+    "balanced": {"metal_mine": 4, "crystal_mine": 4, "deuterium_synth": 3, "solar_plant": 5, "rare_earth_drill": 2, "hydroponic_farm": 3, "habitat": 4, "hospital": 2, "school": 2, "security_post": 2, "shipyard": 3, "research_lab": 2, "metallurgy": 2, "electronics_fab": 1, "consumer_factory": 1},
+    "mining": {"metal_mine": 8, "crystal_mine": 6, "deuterium_synth": 3, "solar_plant": 5, "rare_earth_drill": 5, "hydroponic_farm": 2, "habitat": 3, "security_post": 2, "shipyard": 2, "metallurgy": 3, "refinery": 1},
+    "industrial": {"metal_mine": 6, "crystal_mine": 5, "deuterium_synth": 5, "solar_plant": 7, "fusion_reactor": 2, "rare_earth_drill": 3, "hydroponic_farm": 2, "habitat": 5, "hospital": 2, "security_post": 2, "shipyard": 4, "metallurgy": 4, "crystal_grinder": 3, "electronics_fab": 2, "consumer_factory": 2, "arms_factory": 2},
+    "research": {"metal_mine": 3, "crystal_mine": 6, "deuterium_synth": 4, "solar_plant": 6, "fusion_reactor": 2, "rare_earth_drill": 3, "hydroponic_farm": 2, "habitat": 4, "school": 4, "hospital": 2, "security_post": 3, "shipyard": 2, "research_lab": 5, "electronics_fab": 2, "research_lab_adv": 3, "neural_fabricator": 1, "quantum_lab": 1},
+    "agricultural": {"metal_mine": 2, "crystal_mine": 2, "deuterium_synth": 2, "solar_plant": 5, "hydroponic_farm": 8, "food_silo": 5, "habitat": 4, "hospital": 3, "school": 2, "security_post": 1, "shipyard": 2, "bioreactor": 3, "consumer_factory": 1, "bio_pharma": 1},
+    "military": {"metal_mine": 6, "crystal_mine": 5, "deuterium_synth": 5, "solar_plant": 6, "fusion_reactor": 2, "rare_earth_drill": 3, "hydroponic_farm": 3, "habitat": 5, "hospital": 3, "school": 2, "security_post": 6, "shipyard": 6, "research_lab": 2, "metallurgy": 3, "arms_factory": 4, "propulsion_works": 1}
+  },
+  "ships": {
+    "balanced": {"small_cargo": 24, "large_cargo": 8, "light_fighter": 40, "heavy_fighter": 14, "cruiser": 3, "spy_probe": 8, "colony_ship": 1},
+    "mining": {"small_cargo": 30, "large_cargo": 10, "light_fighter": 18, "heavy_fighter": 6, "spy_probe": 4},
+    "industrial": {"small_cargo": 36, "large_cargo": 14, "light_fighter": 24, "heavy_fighter": 10, "cruiser": 2, "spy_probe": 5},
+    "research": {"small_cargo": 18, "large_cargo": 5, "light_fighter": 20, "heavy_fighter": 8, "cruiser": 2, "spy_probe": 18},
+    "agricultural": {"small_cargo": 32, "large_cargo": 12, "light_fighter": 14, "heavy_fighter": 4, "spy_probe": 4},
+    "military": {"small_cargo": 20, "large_cargo": 6, "light_fighter": 80, "heavy_fighter": 32, "cruiser": 8, "battleship": 2, "spy_probe": 12}
+  },
+  "goods": {
+    "balanced": {"steel_alloy": 2600, "electronics_components": 1200, "consumer_goods": 1800, "biocompost": 900, "reactor_fuel": 800, "military_equipment": 350},
+    "mining": {"steel_alloy": 5000, "focus_crystals": 1800, "reactor_fuel": 1200, "biocompost": 500},
+    "industrial": {"steel_alloy": 6500, "electronics_components": 3200, "consumer_goods": 2800, "reactor_fuel": 1400, "military_equipment": 900, "colonization_packs": 80},
+    "research": {"focus_crystals": 3600, "electronics_components": 4200, "research_kits": 1800, "quantum_circuits": 240, "neural_implants": 180, "bio_supplements": 420},
+    "agricultural": {"biocompost": 7000, "consumer_goods": 1600, "bio_supplements": 800, "colonization_packs": 120},
+    "military": {"steel_alloy": 4800, "reactor_fuel": 3200, "military_equipment": 4200, "advanced_propulsion": 500, "electronics_components": 1800}
+  }
+}

@@ -31,6 +31,20 @@ provisional. Other DB/PvE factions receive deterministic footholds. Existing wor
 and spent resources are preserved on reruns; occupied locations are never taken over.
 See [setup behavior and verification](docs/technical/REALITY_CHECK_2026-10-29.md#fraktionshauptwelten-als-setup-voraussetzung).
 
+The initial universe bootstrap covers four 25,000-system galaxies. After the schema
+and homeworlds exist, the same setup distributes 14,000 colonies across every
+faction-owned civilization from [world_population.json](config/world_population.json),
+including population classes, production buildings, processed goods, research, ship
+inventories, recurring trade routes and active transport fleets. Versioned population
+markers make this block idempotent; player-owned assets are not targeted.
+
+Preview or run only this civilization seed on an already prepared database:
+
+```bash
+docker compose exec -T web php setup.php --population-only --dry-run
+docker compose exec -T web php setup.php --population-only
+```
+
 On an **already migrated** database, preview or ensure just these homeworlds without
 the global galaxy warmup:
 
