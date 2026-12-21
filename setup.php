@@ -52,6 +52,7 @@ $defaultMigrations = [
     __DIR__ . '/sql/migrate_developer_blog_v2.sql',
     __DIR__ . '/sql/migrate_developer_blog_v3.sql',
     __DIR__ . '/sql/migrate_developer_blog_v4.sql',
+    __DIR__ . '/sql/migrate_npc_colony_agents_v1.sql',
 ];
 
 $existingRuntimeSchema = is_existing_runtime_schema($db);
@@ -487,7 +488,8 @@ function print_summary(
             . ', colonies_created=' . $worldPopulationResult['colonies_created']
             . ', fleets_created=' . $worldPopulationResult['fleets_created']
             . ', trade_routes_created=' . $worldPopulationResult['trade_routes_created']
-            . ', member_actors_bound=' . ($worldPopulationResult['member_actors_bound'] ?? 0) . "\n";
+            . ', member_actors_bound=' . ($worldPopulationResult['member_actors_bound'] ?? 0)
+            . ', colony_agents_created=' . ($worldPopulationResult['colony_agents_created'] ?? 0) . "\n";
     }
 
     if ($opts['regenGalaxy']) {

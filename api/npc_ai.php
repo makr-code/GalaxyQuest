@@ -4,6 +4,7 @@
  */
 require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/game_engine.php';
+require_once __DIR__ . '/buildings.php';
 require_once __DIR__ . '/npc_llm_controller.php';
 require_once __DIR__ . '/npc_ai_decision_queue.php';
 require_once __DIR__ . '/npc_behavior_script_executor.php';
@@ -14,10 +15,13 @@ require_once __DIR__ . '/../src/Simulation/DeterministicRandom.php';
 require_once __DIR__ . '/../src/Simulation/HourlyWindow.php';
 require_once __DIR__ . '/../src/Simulation/ElapsedTime.php';
 require_once __DIR__ . '/../src/Economy/NpcStandingOrders.php';
+require_once __DIR__ . '/../src/Simulation/NpcColonyAgentRegistry.php';
 
 /** Nominal NPC account decision cadence; catch-up rounds are capped per global tick. */
 const NPC_PLAYER_DECISION_PERIOD_SECONDS = 900;
 const NPC_PLAYER_MAX_ROUNDS_PER_TICK = 4;
+const NPC_COLONY_AGENT_BATCH_SIZE = 2048;
+const NPC_COLONY_EXPANSION_CAP = 512;
 /** Elapsed-time cap for probability catch-up of global random event subsystems. */
 const WORLD_RANDOM_EVENT_ELAPSED_CAP_SECONDS = 7200;
 
@@ -60,6 +64,7 @@ function npc_ai_tick(PDO $db, int $userId, bool $force = false): void {
 function npc_ai_global_tick(PDO $db, bool $force = false): void
 {
     npc_player_accounts_tick_global($db, $force);
+    npc_colony_agents_tick_global($db, $force);
     faction_events_tick_global($db);
     $scenariosDir = realpath(__DIR__ . '/../scenarios') ?: (__DIR__ . '/../scenarios');
     ScenarioEngine::tick($db, $scenariosDir);
@@ -151,7 +156,7 @@ function npc_faction_tick(PDO $db, int $userId, array $faction): void {
             $scriptResult = npc_execute_behavior_script($db, $userId, $factionCode, $context);
 
             if ($scriptResult['ok'] && $scriptResult['action']) {
-                $actionResult = npc_execute_behavior_action($db, $userId, $factionCode, $scriptResult['action']);
+                $actionResult = npc_execute_behavior_action($db, $userId, $faction, $scriptResult['action']);
                 if ($actionResult['executed'] ?? false) {
                     // Behavior-script action was executed, skip default behavior
                     return;
@@ -534,6 +539,7 @@ function npc_player_account_tick(PDO $db, int $npcUserId, bool $force = false, ?
     }
     $economicController = new \GalaxyQuest\Economy\NpcStandingOrders($db);
     if (\GalaxyQuest\Economy\NpcStandingOrders::available($db) && $economicController->isBound($npcUserId)) {
+        npc_complete_due_research($db, $npcUserId);
         // Opted-in actors use this sole economic controller, not legacy multi-round
         // building/research/ship/LLM actions that could consume the same reserves.
         try {
@@ -579,18 +585,15 @@ function npc_player_account_tick(PDO $db, int $npcUserId, bool $force = false, ?
     }
 }
 
-function npc_player_account_tick_actions(PDO $db, int $npcUserId): void
+function npc_complete_due_research(PDO $db, int $npcUserId): int
 {
-    // OD-3: Assign faction-specific FTL drive if still on default 'aereth'
-    npc_assign_ftl_drive($db, $npcUserId);
-
-    // Finish due research first so progression can continue.
     $due = $db->prepare(
         'SELECT type FROM research
          WHERE user_id = ? AND research_end IS NOT NULL AND research_end <= NOW()'
     );
     $due->execute([$npcUserId]);
-    foreach ($due->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    $rows = $due->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($rows as $row) {
         $type = (string)($row['type'] ?? '');
         if ($type === '') {
             continue;
@@ -599,6 +602,14 @@ function npc_player_account_tick_actions(PDO $db, int $npcUserId): void
             'UPDATE research SET level = level + 1, research_end = NULL WHERE user_id = ? AND type = ?'
         )->execute([$npcUserId, $type]);
     }
+    return count($rows);
+}
+
+function npc_player_account_tick_actions(PDO $db, int $npcUserId): void
+{
+    // OD-3: Assign faction-specific FTL drive if still on default 'aereth'
+    npc_assign_ftl_drive($db, $npcUserId);
+    npc_complete_due_research($db, $npcUserId);
 
     $colStmt = $db->prepare(
         'SELECT id, colony_type, metal, crystal, deuterium
@@ -635,7 +646,181 @@ function npc_player_account_tick_actions(PDO $db, int $npcUserId): void
     npc_try_fleet_actions($db, $npcUserId, $colonyType);
 }
 
-function npc_try_building_upgrade(PDO $db, int $colonyId, string $colonyType, array &$resources): void {
+function npc_colony_agents_tick_global(PDO $db, bool $force = false): array
+{
+    $registry = new \GalaxyQuest\Simulation\NpcColonyAgentRegistry($db);
+    if (!$registry->available()) {
+        return ['status' => 'schema_unavailable', 'evaluated' => 0, 'actions' => 0, 'seeded' => 0];
+    }
+    $seeded = $registry->synchronize();
+    $window = \GalaxyQuest\Simulation\HourlyWindow::id(time());
+    $agents = $registry->due($window, NPC_COLONY_AGENT_BATCH_SIZE);
+    $summary = [
+        'status' => 'decided',
+        'window' => $window,
+        'force' => $force,
+        'seeded' => $seeded,
+        'evaluated' => count($agents),
+        'actions' => 0,
+        'deferred' => 0,
+        'by_action' => [],
+    ];
+    foreach ($agents as $agent) {
+        $savepoint = 'npc_colony_agent_' . (int)$agent['colony_id'];
+        $ownsTransaction = game_engine_begin_tick_transaction($db, $savepoint);
+        try {
+            $decision = npc_colony_agent_decide($db, $agent, $window);
+            $registry->record(
+                (int)$agent['colony_id'],
+                (int)$agent['parent_user_id'],
+                $window,
+                $decision
+            );
+            game_engine_commit_tick_transaction($db, $savepoint, $ownsTransaction);
+            $action = (string)($decision['action'] ?? 'observe');
+            $summary['by_action'][$action] = ($summary['by_action'][$action] ?? 0) + 1;
+            if ($action !== 'observe' && $action !== 'deferred') {
+                $summary['actions']++;
+            } elseif ($action === 'deferred') {
+                $summary['deferred']++;
+            }
+        } catch (Throwable $error) {
+            game_engine_rollback_tick_transaction($db, $savepoint, $ownsTransaction);
+            throw $error;
+        }
+    }
+    if (function_exists('app_state_set_int')) {
+        app_state_set_int($db, 'npc_colony_agents:last_window', $window);
+        app_state_set_int($db, 'npc_colony_agents:last_evaluated', (int)$summary['evaluated']);
+    }
+    error_log('npc_colony_agents ' . json_encode($summary, JSON_THROW_ON_ERROR));
+    return $summary;
+}
+
+function npc_colony_agent_decide(PDO $db, array $agent, int $window): array
+{
+    $colonyId = (int)$agent['colony_id'];
+    $userId = (int)$agent['parent_user_id'];
+    $resources = [
+        'metal' => (float)($agent['metal'] ?? 0),
+        'crystal' => (float)($agent['crystal'] ?? 0),
+        'deuterium' => (float)($agent['deuterium'] ?? 0),
+    ];
+    $policy = [
+        'remaining_cents' => max(0, (int)$agent['hourly_budget_cents']),
+        'valuation_rates' => \GalaxyQuest\Economy\ColonyEconomySimulation::PRICES,
+    ];
+    $specialization = \GalaxyQuest\Simulation\NpcColonyAgentRegistry::specialization(
+        (string)$agent['specialization']
+    );
+    $tasks = \GalaxyQuest\Simulation\NpcColonyAgentRegistry::tasks($specialization);
+    $result = ['action' => 'observe', 'window' => $window, 'specialization' => $specialization,
+        'tasks' => $tasks, 'population' => (int)($agent['population'] ?? 0)];
+
+    if ($specialization === 'research') {
+        $result = array_merge($result, npc_try_start_research(
+            $db, $userId, $colonyId, (string)$agent['colony_type'], $resources, $policy
+        ));
+    } elseif ($specialization === 'military' || $specialization === 'industrial') {
+        $result = array_merge($result, npc_try_build_ships(
+            $db, $colonyId, (string)$agent['colony_type'], $resources, $policy
+        ));
+    }
+    if (
+        ($result['action'] ?? 'observe') === 'observe'
+        && !in_array($specialization, ['research', 'military'], true)
+    ) {
+        $result = array_merge($result, npc_try_building_upgrade(
+            $db, $colonyId, (string)$agent['colony_type'], $resources, $policy
+        ));
+    }
+    if (
+        ($result['action'] ?? 'observe') === 'observe'
+        && (in_array('security', $tasks, true) || in_array('logistics', $tasks, true))
+    ) {
+        $lastFleetWindow = app_state_get_int($db, 'npc_colony_agents:fleet:' . $userId, 0);
+        if ($lastFleetWindow < $window) {
+            $launched = npc_try_fleet_actions($db, $userId, (string)$agent['colony_type'], $window);
+            app_state_set_int($db, 'npc_colony_agents:fleet:' . $userId, $window);
+            if ($launched) {
+                $result['action'] = 'fleet_launch';
+                $result['target'] = 'actor_fleet_network';
+            }
+        }
+    }
+    if (($result['action'] ?? 'observe') === 'observe' && in_array('diplomacy', $tasks, true)) {
+        $lastDiplomacyWindow = app_state_get_int($db, 'npc_colony_agents:diplomacy:' . $userId, 0);
+        if ($lastDiplomacyWindow < $window) {
+            $faction = npc_colony_agent_select_faction($db, $userId, $window);
+            if ($faction !== null) {
+                npc_faction_tick($db, $userId, $faction);
+                app_state_set_int($db, 'npc_colony_agents:diplomacy:' . $userId, $window);
+                $result['action'] = 'diplomacy';
+                $result['faction_id'] = (int)$faction['id'];
+                $result['faction_code'] = (string)$faction['code'];
+            }
+        }
+    }
+    $result['remaining_budget_cents'] = (int)($policy['remaining_cents'] ?? 0);
+    return $result;
+}
+
+function npc_policy_action_cost_cents(array $cost, array $valuationRates): int
+{
+    $total = 0.0;
+    foreach ($cost as $good => $quantity) {
+        $rate = (float)($valuationRates[$good] ?? 0);
+        if ($rate > 0 && $quantity > 0) {
+            $total += (float)$quantity * $rate * 100;
+        }
+    }
+    return (int)ceil($total);
+}
+
+function npc_policy_allows_cost(array $cost, array &$policy): bool
+{
+    if ($policy === []) {
+        return true;
+    }
+    return npc_policy_action_cost_cents($cost, (array)($policy['valuation_rates'] ?? []))
+        <= (int)($policy['remaining_cents'] ?? 0);
+}
+
+function npc_policy_charge(array $cost, array &$policy): void
+{
+    if ($policy === []) {
+        return;
+    }
+    $policy['remaining_cents'] = max(
+        0,
+        (int)($policy['remaining_cents'] ?? 0)
+        - npc_policy_action_cost_cents($cost, (array)($policy['valuation_rates'] ?? []))
+    );
+}
+
+function npc_colony_agent_select_faction(PDO $db, int $npcUserId, int $window): ?array
+{
+    $statement = $db->query('SELECT * FROM npc_factions ORDER BY id');
+    $factions = $statement->fetchAll(PDO::FETCH_ASSOC);
+    if ($factions === []) {
+        return null;
+    }
+    $random = \GalaxyQuest\Simulation\HourlyWindow::random(
+        $window,
+        'npc_colony_diplomacy',
+        $npcUserId,
+        'faction'
+    );
+    return $random->pick($factions);
+}
+
+function npc_try_building_upgrade(
+    PDO $db,
+    int $colonyId,
+    string $colonyType,
+    array &$resources,
+    array &$policy = []
+): array {
     $priorityByType = [
         'mining' => ['metal_mine', 'crystal_mine', 'deuterium_synth', 'solar_plant', 'robotics_factory', 'shipyard', 'research_lab'],
         'research' => ['research_lab', 'crystal_mine', 'solar_plant', 'metal_mine', 'deuterium_synth', 'robotics_factory', 'shipyard'],
@@ -672,10 +857,11 @@ function npc_try_building_upgrade(PDO $db, int $colonyId, string $colonyType, ar
             continue;
         }
         $cost = building_cost($type, $current + 1);
-        if (!npc_can_afford($resources, $cost)) {
+        if (!npc_can_afford($resources, $cost) || !npc_policy_allows_cost($cost, $policy)) {
             continue;
         }
         npc_spend_colony_resources($db, $colonyId, $resources, $cost);
+        npc_policy_charge($cost, $policy);
 
         if ($current > 0) {
             $db->prepare('UPDATE buildings SET level = level + 1, upgrade_end = NULL WHERE colony_id = ? AND type = ?')
@@ -684,15 +870,24 @@ function npc_try_building_upgrade(PDO $db, int $colonyId, string $colonyType, ar
             $db->prepare('INSERT INTO buildings (colony_id, type, level, upgrade_end) VALUES (?, ?, 1, NULL)')
                ->execute([$colonyId, $type]);
         }
-        break;
+        return ['action' => 'building_upgrade', 'building' => $type, 'level' => $current + 1,
+            'cost' => $cost, 'colony_id' => $colonyId];
     }
+    return ['action' => 'observe'];
 }
 
-function npc_try_start_research(PDO $db, int $npcUserId, int $colonyId, string $colonyType, array &$resources): void {
+function npc_try_start_research(
+    PDO $db,
+    int $npcUserId,
+    int $colonyId,
+    string $colonyType,
+    array &$resources,
+    array &$policy = []
+): array {
     $runningStmt = $db->prepare('SELECT COUNT(*) FROM research WHERE user_id = ? AND research_end IS NOT NULL');
     $runningStmt->execute([$npcUserId]);
     if ((int)$runningStmt->fetchColumn() > 0) {
-        return;
+        return ['action' => 'observe'];
     }
 
     $researchOrder = [
@@ -730,7 +925,7 @@ function npc_try_start_research(PDO $db, int $npcUserId, int $colonyId, string $
 
     $labLevel = get_building_level($db, $colonyId, 'research_lab');
     if ($labLevel <= 0) {
-        return;
+        return ['action' => 'observe'];
     }
 
     foreach ($researchOrder as $tech) {
@@ -744,7 +939,7 @@ function npc_try_start_research(PDO $db, int $npcUserId, int $colonyId, string $
         }
         $next = $current + 1;
         $cost = research_cost($tech, $next);
-        if (!npc_can_afford($resources, $cost)) {
+        if (!npc_can_afford($resources, $cost) || !npc_policy_allows_cost($cost, $policy)) {
             continue;
         }
 
@@ -755,6 +950,7 @@ function npc_try_start_research(PDO $db, int $npcUserId, int $colonyId, string $
         $end = date('Y-m-d H:i:s', time() + $secs);
 
         npc_spend_colony_resources($db, $colonyId, $resources, $cost);
+        npc_policy_charge($cost, $policy);
 
         if ($current > 0) {
             $db->prepare('UPDATE research SET research_start = NOW(), research_end = ? WHERE user_id = ? AND type = ?')
@@ -766,14 +962,22 @@ function npc_try_start_research(PDO $db, int $npcUserId, int $colonyId, string $
                  ON DUPLICATE KEY UPDATE research_start = NOW(), research_end = VALUES(research_end)'
             )->execute([$npcUserId, $tech, $end]);
         }
-        break;
+        return ['action' => 'research', 'technology' => $tech, 'level' => $next,
+            'cost' => $cost, 'colony_id' => $colonyId];
     }
+    return ['action' => 'observe'];
 }
 
-function npc_try_build_ships(PDO $db, int $colonyId, string $colonyType, array &$resources): void {
+function npc_try_build_ships(
+    PDO $db,
+    int $colonyId,
+    string $colonyType,
+    array &$resources,
+    array &$policy = []
+): array {
     $shipyardLevel = get_building_level($db, $colonyId, 'shipyard');
     if ($shipyardLevel <= 0) {
-        return;
+        return ['action' => 'observe'];
     }
 
     $shipOrder = ['small_cargo', 'light_fighter', 'heavy_fighter'];
@@ -796,49 +1000,79 @@ function npc_try_build_ships(PDO $db, int $colonyId, string $colonyType, array &
             $maxByDeut = (int)floor(max(0, $resources['deuterium']) / max(1, (int)$per['deuterium']));
             $qty = max(1, min(5, $maxByMetal, $maxByCrystal, $maxByDeut));
         }
+        $unitPolicyCost = npc_policy_action_cost_cents(
+            $per,
+            (array)($policy['valuation_rates'] ?? [])
+        );
+        if ($policy !== [] && $unitPolicyCost > 0) {
+            $qty = min($qty, intdiv((int)($policy['remaining_cents'] ?? 0), $unitPolicyCost));
+        }
+        if ($qty < 1) {
+            continue;
+        }
 
         $total = [
             'metal' => (int)$per['metal'] * $qty,
             'crystal' => (int)$per['crystal'] * $qty,
             'deuterium' => (int)$per['deuterium'] * $qty,
         ];
-        if (!npc_can_afford($resources, $total)) {
+        if (!npc_can_afford($resources, $total) || !npc_policy_allows_cost($total, $policy)) {
             continue;
         }
 
         npc_spend_colony_resources($db, $colonyId, $resources, $total);
+        npc_policy_charge($total, $policy);
         $db->prepare(
             'INSERT INTO ships (colony_id, type, count)
              VALUES (?, ?, ?)
              ON DUPLICATE KEY UPDATE count = count + VALUES(count)'
         )->execute([$colonyId, $type, $qty]);
-        break;
+        return ['action' => 'ship_build', 'ship_type' => $type, 'quantity' => $qty,
+            'cost' => $total, 'colony_id' => $colonyId];
     }
+    return ['action' => 'observe'];
 }
 
-function npc_try_fleet_actions(PDO $db, int $npcUserId, string $colonyType): void {
+function npc_try_fleet_actions(
+    PDO $db,
+    int $npcUserId,
+    string $colonyType,
+    ?int $window = null
+): bool {
     $fleetCountStmt = $db->prepare('SELECT COUNT(*) FROM fleets WHERE user_id = ?');
     $fleetCountStmt->execute([$npcUserId]);
-    if ((int)$fleetCountStmt->fetchColumn() >= 2) {
-        return;
+    $colonyCountStmt = $db->prepare('SELECT COUNT(*) FROM colonies WHERE user_id = ?');
+    $colonyCountStmt->execute([$npcUserId]);
+    $colonyCount = (int)$colonyCountStmt->fetchColumn();
+    $fleetCap = max(2, min(96, intdiv(max(1, $colonyCount), 8) + 1));
+    if ((int)$fleetCountStmt->fetchColumn() >= $fleetCap) {
+        return false;
     }
 
     $gate = ($colonyType === 'military') ? 55 : 35;
-    if (mt_rand(1, 100) > $gate) {
-        return;
+    $roll = $window === null
+        ? mt_rand(1, 100)
+        : \GalaxyQuest\Simulation\HourlyWindow::random(
+            $window,
+            'npc_colony_fleet',
+            $npcUserId,
+            $colonyType
+        )->int(1, 100);
+    if ($roll > $gate) {
+        return false;
     }
 
     if (npc_try_launch_colonization_mission($db, $npcUserId)) {
-        return;
+        return true;
     }
-    npc_try_balance_transport_mission($db, $npcUserId);
+    return npc_try_balance_transport_mission($db, $npcUserId);
 }
 
 function npc_try_launch_colonization_mission(PDO $db, int $npcUserId): bool {
     $countStmt = $db->prepare('SELECT COUNT(*) FROM colonies WHERE user_id = ?');
     $countStmt->execute([$npcUserId]);
     $colonyCount = (int)$countStmt->fetchColumn();
-    if ($colonyCount >= 5) {
+    if ($colonyCount >= NPC_COLONY_EXPANSION_CAP) {
         return false;
     }
 
