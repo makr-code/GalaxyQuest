@@ -486,7 +486,8 @@ function print_summary(
             . ', skipped=' . $worldPopulationResult['skipped']
             . ', colonies_created=' . $worldPopulationResult['colonies_created']
             . ', fleets_created=' . $worldPopulationResult['fleets_created']
-            . ', trade_routes_created=' . $worldPopulationResult['trade_routes_created'] . "\n";
+            . ', trade_routes_created=' . $worldPopulationResult['trade_routes_created']
+            . ', member_actors_bound=' . ($worldPopulationResult['member_actors_bound'] ?? 0) . "\n";
     }
 
     if ($opts['regenGalaxy']) {
