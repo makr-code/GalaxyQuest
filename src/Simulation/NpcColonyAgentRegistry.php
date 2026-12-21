@@ -84,7 +84,7 @@ final class NpcColonyAgentRegistry
                 $this->db->commit();
             }
         } catch (\Throwable $error) {
-            if ($ownsTransaction && $this->db->inTransaction()) {
+            if ($ownsTransaction) {
                 $this->db->rollBack();
             }
             throw $error;

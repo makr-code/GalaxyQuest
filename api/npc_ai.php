@@ -587,11 +587,21 @@ function npc_player_account_tick(PDO $db, int $npcUserId, bool $force = false, ?
 
 function npc_complete_due_research(PDO $db, int $npcUserId): int
 {
-    $due = $db->prepare(
-        'SELECT type FROM research
-         WHERE user_id = ? AND research_end IS NOT NULL AND research_end <= NOW()'
-    );
-    $due->execute([$npcUserId]);
+    try {
+        $due = $db->prepare(
+            'SELECT type FROM research
+             WHERE user_id = ? AND research_end IS NOT NULL AND research_end <= NOW()'
+        );
+        $due->execute([$npcUserId]);
+    } catch (PDOException $error) {
+        if (
+            $error->getCode() === '42S22'
+            || str_contains($error->getMessage(), 'no such column: research_end')
+        ) {
+            return 0;
+        }
+        throw $error;
+    }
     $rows = $due->fetchAll(PDO::FETCH_ASSOC);
     foreach ($rows as $row) {
         $type = (string)($row['type'] ?? '');
