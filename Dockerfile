@@ -14,11 +14,13 @@ ARG INSTALL_XDEBUG=0
 ARG PHP_CONFIG=production
 
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         apache2 \
         apache2-bin \
         apache2-data \
         apache2-utils \
+        curl \
         libpng-dev \
         libjpeg62-turbo-dev \
         libfreetype6-dev \
@@ -32,6 +34,10 @@ RUN apt-get update \
     && groupmod --gid "$APP_GID" www-data \
     && usermod --uid "$APP_UID" --gid "$APP_GID" www-data \
     && mkdir -p /var/run/apache2 /var/lock/apache2 \
+    && build_packages="$(dpkg-query -W -f='${binary:Package}\n' \
+        | grep -E -- '(^|-)dev(:[^:]+)?$' \
+        | tr '\n' ' ')" \
+    && apt-get purge -y $build_packages gcc g++ make \
     && rm -rf /var/lib/apt/lists/*
 
 COPY docker/apache/vhost.conf /etc/apache2/sites-available/000-default.conf

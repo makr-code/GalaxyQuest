@@ -118,7 +118,9 @@ final class FleetReadSideEffectsTest extends TestCase
         self::assertStringContainsString('$db->rollBack();', $recall);
 
         $arrival = $this->functionBody($source, 'process_fleet_arrival_locked');
-        self::assertStringContainsString('arrival_time <= NOW() FOR UPDATE', $arrival);
+        self::assertStringContainsString("PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : ''", $arrival);
+        self::assertStringContainsString('f.id = ? AND f.arrival_time <= NOW()', $arrival);
+        self::assertStringContainsString('. $routeExclusion . $lock', $arrival);
         self::assertStringContainsString('handle_fleet_arrival($db, $current)', $arrival);
 
         $sweep = $this->functionBody($source, 'process_fleet_arrivals');

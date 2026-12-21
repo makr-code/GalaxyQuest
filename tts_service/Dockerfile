@@ -16,8 +16,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Create virtualenv and install Python deps
 COPY requirements.txt .
 RUN python -m venv /opt/venv && \
-    /opt/venv/bin/pip install --no-cache-dir --upgrade pip && \
-    /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+    /opt/venv/bin/pip install --no-cache-dir --upgrade \
+        "pip>=26.3.1" \
+        "setuptools>=84.2.1" \
+        "wheel>=0.48.0" && \
+    /opt/venv/bin/pip install --no-cache-dir -r requirements.txt && \
+    /opt/venv/bin/pip uninstall --yes setuptools wheel && \
+    /opt/venv/bin/pip check && \
+    /opt/venv/bin/python -m pip uninstall --yes pip
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM python:3.11-slim AS runtime
@@ -30,6 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libsndfile1 \
         ffmpeg \
         curl \
+    && python -m pip uninstall --yes pip setuptools wheel \
+    && rm -rf /usr/local/lib/python3.11/ensurepip \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy virtualenv from builder

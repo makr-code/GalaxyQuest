@@ -143,7 +143,7 @@ final class SituationAndNpcControllerReadSideEffectsTest extends TestCase
         self::assertIsString($source);
 
         $tick = $this->functionBody($source, 'npc_player_accounts_tick_global');
-        $accountQuery = strpos($tick, '$db->query("SELECT id FROM users');
+        $accountQuery = strpos($tick, '$db->query($economyAvailable');
         $accountLoop = strpos($tick, 'foreach ($npcIds as $npcIdRaw)');
         $accountTick = strpos($tick, 'npc_player_account_tick($db, $npcId, $force)');
         $cooldownWrite = strpos($tick, 'app_state_set_int($db, $stateKey, time())');
@@ -151,6 +151,8 @@ final class SituationAndNpcControllerReadSideEffectsTest extends TestCase
         self::assertNotFalse($accountLoop);
         self::assertNotFalse($accountTick);
         self::assertNotFalse($cooldownWrite);
+        self::assertStringContainsString('SELECT u.id FROM users u', $tick);
+        self::assertStringContainsString('SELECT id FROM users WHERE', $tick);
         self::assertLessThan($accountLoop, $accountQuery);
         self::assertLessThan($cooldownWrite, $accountTick);
         self::assertStringContainsString('if (!$stmt)', $tick);
@@ -201,11 +203,11 @@ final class SituationAndNpcControllerReadSideEffectsTest extends TestCase
 
         $tradersSource = file_get_contents(__DIR__ . '/../../api/traders.php');
         self::assertIsString($tradersSource);
-        foreach (['process_route_transitions', 'execute_trader_decisions'] as $function) {
-            $body = $this->functionBody($tradersSource, $function);
-            self::assertStringContainsString('catch (PDOException $error)', $body);
-            self::assertStringContainsString('throw $error;', $body);
-        }
+        $transitions = $this->functionBody($tradersSource, 'process_route_transitions');
+        self::assertStringContainsString('process_single_route_transition($db', $transitions);
+        self::assertStringNotContainsString('catch (', $transitions);
+        $decisions = $this->functionBody($tradersSource, 'execute_trader_decisions');
+        self::assertStringContainsString("catch (PDOException \$error) {\n            throw \$error;", $decisions);
     }
 
     public function testNpcTickUpdatesUserCooldownOnlyAfterAllSubsystemsSucceed(): void
