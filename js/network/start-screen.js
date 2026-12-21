@@ -1,5 +1,4 @@
 import { initializeServerAnnouncements } from './server-announcements.js';
-import { initializeRegistrationPrologue } from './registration-prologue.js';
 import { initializeDeveloperBlog } from './developer-blog.js';
 import { initializeChronology } from './chronology.js';
 import { initializeRadio } from './radio.js';
@@ -25,6 +24,8 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
   let registrationPausedFlightTour = false;
   let registrationView = null;
   let registrationStarting = false;
+  let registration = null;
+  let registrationPromise = null;
   let exitListeners = null;
   let panelListeners = null;
   let activeTrigger = null;
@@ -35,7 +36,7 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
   const announcements = initializeServerAnnouncements({
     beforeOpen: () => {
       // Do not interrupt credentials, registration or settings while the initial request finishes.
-      if (authDialog || contentDialog.open || registrationStarting || registration.isActive()) return false;
+      if (authDialog || contentDialog.open || registrationStarting || registration?.isActive()) return false;
       return true;
     },
   });
@@ -97,7 +98,7 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
     authDialog.remove();
     authDialog = null;
     login.reset();
-    registration.close();
+    registration?.close();
     dev.reset();
     authRoot.querySelector('#auth-2fa-code').value = '';
     activity.hidden = true;
@@ -106,27 +107,42 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
     window.dispatchEvent(new Event('gq:start-panel-closed'));
   }
 
-  const registration = initializeRegistrationPrologue({
-    request: onRegistrationRequest, onPreview: onRegistrationPreview, onCamera: onRegistrationCamera,
-    onEnterDraft,
-    onClose: ({ completed }) => {
-      if (!completed && registrationView) {
-        try {
-          if (onRegistrationTransition?.restore(registrationView) === false) {
-            throw new Error('Der ursprüngliche Renderer ist nicht mehr verfügbar.');
-          }
-        } catch (error) {
-          report(`Galaxieansicht konnte nicht wiederhergestellt werden: ${error.message}`, 'warn');
-        }
-      }
-      registrationView = null;
-      if (!completed) resumeFlightTourAfterRegistration();
-      else registrationPausedFlightTour = false;
-      if (!completed) void animateMenuEntrance(document.getElementById('start-register'));
-      document.getElementById('start-register').focus();
-      window.dispatchEvent(new Event('gq:start-panel-closed'));
-    },
-  });
+  async function ensureRegistration() {
+    if (registration) return registration;
+    registrationPromise ||= import('./registration-prologue.js').then(
+      ({ initializeRegistrationPrologue }) => {
+        registration = initializeRegistrationPrologue({
+          request: onRegistrationRequest,
+          onPreview: onRegistrationPreview,
+          onCamera: onRegistrationCamera,
+          onEnterDraft,
+          onClose: ({ completed }) => {
+            if (!completed && registrationView) {
+              try {
+                if (onRegistrationTransition?.restore(registrationView) === false) {
+                  throw new Error('Der ursprüngliche Renderer ist nicht mehr verfügbar.');
+                }
+              } catch (error) {
+                report(`Galaxieansicht konnte nicht wiederhergestellt werden: ${error.message}`, 'warn');
+              }
+            }
+            registrationView = null;
+            if (!completed) resumeFlightTourAfterRegistration();
+            else registrationPausedFlightTour = false;
+            if (!completed) void animateMenuEntrance(document.getElementById('start-register'));
+            document.getElementById('start-register').focus();
+            window.dispatchEvent(new Event('gq:start-panel-closed'));
+          },
+        });
+        return registration;
+      },
+    );
+    return registrationPromise;
+  }
+  const registrationFacade = {
+    isActive: () => registration?.isActive() ?? false,
+    close: (...args) => registration?.close(...args),
+  };
 
   function openAuth(mode, trigger) {
     if (activeTrigger === trigger) {
@@ -171,12 +187,12 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
     trigger.addEventListener('click', () => openAuth(mode, trigger));
   });
   document.getElementById('start-register').addEventListener('click', async () => {
-    if (registrationStarting || registration.isActive()) return;
+    if (registrationStarting || registration?.isActive()) return;
+    registrationStarting = true;
     closeAuth();
     if (authDialog) return;
     closeContent();
     announcements.close();
-    registrationStarting = true;
     try {
       registrationView = onRegistrationTransition?.capture() || null;
     } catch (error) {
@@ -215,6 +231,15 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
       report(`Menüanimation nicht verfügbar: ${error.message}`, 'warn');
     }
     if (!registrationStarting) return;
+    try {
+      await ensureRegistration();
+    } catch (error) {
+      registrationStarting = false;
+      releaseMenuExit();
+      resumeFlightTourAfterRegistration();
+      report(`Registrierung konnte nicht geladen werden: ${error.message}`, 'error');
+      return;
+    }
     exitListeners?.abort();
     exitListeners = null;
     registrationStarting = false;
@@ -399,7 +424,7 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
 
   return {
     authRoot,
-    registration,
+    registration: registrationFacade,
     closeAuth,
     setActivity(title, text) {
       activity.textContent = title ? `${title} ${text}` : '';
