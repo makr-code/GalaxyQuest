@@ -667,12 +667,6 @@ parameters:
 			path: api/npc_ai.php
 
 		-
-			message: '#^Parameter \#3 \$faction of function npc_pve_apply_quest_action expects array, string given\.$#'
-			identifier: argument.type
-			count: 1
-			path: api/npc_behavior_script_executor.php
-
-		-
 			message: '#^Unreachable statement \- code above always terminates\.$#'
 			identifier: deadCode.unreachable
 			count: 4

@@ -91,7 +91,7 @@ function npc_execute_behavior_script(PDO $db, int $userId, string $faction, arra
  * Load faction behavior script from database
  * 
  * @param PDO $db Database connection
- * @param array<string, mixed>|string $faction Faction row or code
+ * @param string $faction Faction code
  * @return ?string YAML content or null
  */
 function npc_load_behavior_script(PDO $db, string $faction): ?string
@@ -130,7 +130,7 @@ function npc_load_behavior_script(PDO $db, string $faction): ?string
  * 
  * @param PDO $db Database connection
  * @param int $userId User ID
- * @param string $faction Faction code
+ * @param array<string, mixed>|string $faction Faction row or code
  * @param array $action Action from behavior script
  * @return array ['ok' => bool, 'executed' => bool, 'reason' => string, ...]
  */
