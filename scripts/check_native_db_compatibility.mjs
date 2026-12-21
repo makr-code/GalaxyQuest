@@ -133,6 +133,50 @@ try {
   console.log(php(['scripts/migrate.php', 'up', '--env=TEST']));
   console.log(php(['scripts/migrate.php', 'verify', '--env=TEST']));
   console.log(php(['scripts/migrate.php', 'up', '--env=TEST']));
+  console.log(php(['-r', `
+    require 'config/db.php';
+    require 'lib/MigrationRunner.php';
+    $db = get_db();
+    $runner = new MigrationRunner($db, __DIR__ . '/sql', 'TEST');
+    $db->exec('SET FOREIGN_KEY_CHECKS=0');
+    $insert = $db->prepare("INSERT INTO economy_requests
+      (id,npc_user_id,npc_order_id,player_user_id,player_colony_id,window_id,good_type,
+       quantity,price_cents,npc_price_cents,expires_at,created_at,request_type)
+      VALUES (?,1,?,1,1,?,'metal',1,100,?,2,1,?)");
+    $insert->execute([1, 1, 1, 101, 'supply']);
+    $insert->execute([2, 2, 2, 99, 'purchase']);
+    foreach ([[3, 100, 'supply'], [4, 100, 'purchase']] as [$id, $npcPrice, $type]) {
+      try {
+        $insert->execute([$id, $id, $id, $npcPrice, $type]);
+        throw new RuntimeException('Invalid request terms were accepted');
+      } catch (PDOException $error) {
+        if ($error->getCode() !== '23000') { throw $error; }
+      }
+    }
+    try {
+      $runner->runRollback(2);
+      throw new RuntimeException('Rollback accepted a purchase request');
+    } catch (RuntimeException $error) {
+      if (!$error->getPrevious() instanceof PDOException) { throw $error; }
+    }
+    $db->exec('DROP TABLE economy_request_purchase_rollback_guard');
+    $db->exec("DELETE FROM economy_requests WHERE request_type='purchase'");
+    $runner->runRollback();
+    $column = $db->query("SELECT COUNT(*) FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='economy_requests' AND COLUMN_NAME='request_type'");
+    if ((int)$column->fetchColumn() !== 0) { throw new RuntimeException('Purchase column remains after rollback'); }
+    try {
+      $db->exec('UPDATE economy_requests SET npc_price_cents=price_cents');
+      throw new RuntimeException('Previous request constraint was not restored');
+    } catch (PDOException $error) {
+      if ($error->getCode() !== '23000') { throw $error; }
+    }
+    $db->exec('DELETE FROM economy_requests');
+    $db->exec('SET FOREIGN_KEY_CHECKS=1');
+    $runner->runUp();
+    $runner->verifyDeployment();
+    echo "Purchase constraints and rollback verified\\n";
+  `]));
   console.log(php(['setup.php', '--skip-migrations', '--skip-bootstrap', '--skip-npc-seed']));
   console.log(php(['-r', `
     require 'config/db.php';
