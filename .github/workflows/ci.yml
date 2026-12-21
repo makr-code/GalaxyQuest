@@ -439,7 +439,8 @@ jobs:
           scanners: vuln,secret
           vuln-type: os,library
           severity: HIGH,CRITICAL
-          ignore-unfixed: false
+          # Do not block releases for upstream vulnerabilities without a published fix.
+          ignore-unfixed: true
           exit-code: "1"
 
       - name: Build TTS candidate without publishing
@@ -459,7 +460,8 @@ jobs:
           scanners: vuln,secret
           vuln-type: os,library
           severity: HIGH,CRITICAL
-          ignore-unfixed: false
+          # Do not block releases for upstream vulnerabilities without a published fix.
+          ignore-unfixed: true
           exit-code: "1"
 
       - name: Set up Node.js for production stack acceptance
