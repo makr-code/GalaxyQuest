@@ -469,7 +469,7 @@ class MigrationRunner
     {
         $sql = $this->readMigrationSql($name);
         $checksum   = md5($sql);
-        $statements = $this->executableStatements($sql);
+        $statements = $this->executableStatements($sql, $name);
 
         if ($dryRun) {
             return [
@@ -538,7 +538,7 @@ class MigrationRunner
         $downName = $this->resolveDownFileName($name);
 
         $sql = $this->readMigrationSql($downName);
-        $statements = $this->executableStatements($sql);
+        $statements = $this->executableStatements($sql, $downName);
 
         if ($dryRun) {
             return [
@@ -878,22 +878,42 @@ class MigrationRunner
      *
      * @return list<string>
      */
-    private function executableStatements(string $sql): array
+    private function executableStatements(string $sql, string $migrationName): array
     {
         $statements = array_values(array_filter(
             $this->splitStatements($sql),
             static fn(string $statement): bool => !preg_match('/^USE\s+/i', $statement)
         ));
-        foreach ($statements as &$statement) {
-            // These exact historical ALTERs use MySQL's DROP CHECK spelling.
-            if (in_array(hash('sha256', $statement), [
-                'ff3c645c9853814207e80376ab13c0e93b6b23eed484961037f8c6514170897a',
-                'b57379490c0eb80fca37e1620f11cb6e03f9a1f289009278765f212b5eb1346f',
+        if (
+            !in_array($migrationName, [
+                'migrate_economy_request_purchase_v1.sql',
+                'migrate_economy_request_purchase_v1_down.sql',
             ], true)
-                && $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
-                && stripos((string)$this->db->getAttribute(PDO::ATTR_SERVER_VERSION), 'mariadb') !== false
-            ) {
-                $statement = str_replace('DROP CHECK request_terms', 'DROP CONSTRAINT request_terms', $statement);
+            || $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
+            || stripos((string)$this->db->getAttribute(PDO::ATTR_SERVER_VERSION), 'mariadb') === false
+        ) {
+            return $statements;
+        }
+        foreach ($statements as &$statement) {
+            if (!preg_match('/\bDROP\s+CHECK\s+request_terms\b/i', $statement)) {
+                continue;
+            }
+            if (!preg_match('/ALTER\s+TABLE\s+economy_requests\b/i', $statement)) {
+                throw new RuntimeException(
+                    'Expected the historical request_terms ALTER in ' . $migrationName
+                );
+            }
+            $statement = preg_replace(
+                '/\bDROP\s+CHECK\s+request_terms\b/i',
+                'DROP CONSTRAINT request_terms',
+                $statement,
+                -1,
+                $count
+            );
+            if ($statement === null || $count !== 1) {
+                throw new RuntimeException(
+                    'Cannot safely adapt the historical request_terms ALTER in ' . $migrationName
+                );
             }
         }
         unset($statement);
