@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../lib/GalaxyNewsWriter.php';
@@ -36,7 +37,7 @@ final class GalaxyNewsTest extends TestCase
         self::assertStringStartsWith(GalaxyNewsWriter::INTRO, GalaxyNewsWriter::script($lines));
     }
 
-    /** @dataProvider invalidAnswers */
+    #[DataProvider('invalidAnswers')]
     public function testParseLinesRejectsUnsafeOrMalformedAnswers(string $answer): void
     {
         $this->expectException(UnexpectedValueException::class);
