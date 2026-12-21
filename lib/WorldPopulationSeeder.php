@@ -86,6 +86,7 @@ final class WorldPopulationSeeder
             'colonies_created' => 0,
             'fleets_created' => 0,
             'trade_routes_created' => 0,
+            'member_actors_bound' => 0,
             'skipped' => 0,
             'dry_run' => $dryRun,
             'worlds' => [],
@@ -124,6 +125,7 @@ final class WorldPopulationSeeder
             $result['reused'] += $world['reused'];
             $result['worlds'][] = $world;
         }
+        $result['member_actors_bound'] = $this->seedMemberEconomies($version, $now, $dryRun);
         return $result;
     }
 
@@ -425,6 +427,53 @@ final class WorldPopulationSeeder
             'INSERT INTO economy_npc_profiles (user_id,colony_id,profile,window_budget_cents) '
             . 'VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE user_id=VALUES(user_id)'
         )->execute([$userId, $colonyId, $profile['economic_profile'], 10000000]);
+    }
+
+    private function seedMemberEconomies(string $version, int $now, bool $dryRun): int
+    {
+        $marker = 'worldpop:' . $version . ':member-actors';
+        if ($this->hasMarker($marker)) {
+            return 0;
+        }
+        $members = $this->db->query(
+            'SELECT u.id AS user_id,f.faction_type,MIN(c.id) AS colony_id '
+            . 'FROM users u '
+            . 'JOIN npc_faction_memberships m ON m.user_id=u.id '
+            . 'JOIN npc_factions f ON f.id=m.faction_id '
+            . 'JOIN colonies c ON c.user_id=u.id '
+            . "LEFT JOIN faction_homeworlds h ON h.user_id=u.id "
+            . "WHERE u.control_type='npc_engine' AND u.auth_enabled=0 AND u.deleted_at IS NULL "
+            . 'AND h.user_id IS NULL '
+            . 'GROUP BY u.id,f.faction_type ORDER BY u.id'
+        )->fetchAll(PDO::FETCH_ASSOC);
+        if ($dryRun) {
+            return count($members);
+        }
+        $this->db->beginTransaction();
+        try {
+            foreach ($members as $member) {
+                $userId = (int)$member['user_id'];
+                $colonyId = (int)$member['colony_id'];
+                $profile = $this->profileFor((string)$member['faction_type']);
+                $this->db->prepare('UPDATE users SET credits=GREATEST(credits,?) WHERE id=?')
+                    ->execute([(int)$this->config['minimum_credits'], $userId]);
+                $this->enrichColony($colonyId, (string)$profile['capital_type'], $now);
+                $this->seedResearch($userId, (int)$profile['research_level']);
+                $this->seedEconomyProfile($userId, $colonyId, $profile);
+                (new OnDemandEconomy($this->db))->settle($colonyId, $userId, $now, true);
+            }
+            $this->db->prepare(
+                'INSERT INTO app_state (state_key,state_value) VALUES (?,?) '
+                . 'ON DUPLICATE KEY UPDATE state_value=VALUES(state_value),updated_at=CURRENT_TIMESTAMP'
+            )->execute([$marker, (string)count($members)]);
+            $this->db->commit();
+        } catch (Throwable $error) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $error;
+        }
+        return count($members);
     }
 
     private function seedTrader(int $factionId, int $userId, int $colonyId, array $profile): void
