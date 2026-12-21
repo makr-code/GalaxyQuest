@@ -18,10 +18,11 @@
   },
   "bootstrap": {
     "initial_galaxy_index": 1,
+    "initial_galaxy_count": 4,
     "initial_systems": 25000,
     "auto_seed_batch_size": 250,
     "per_user_systems": 50,
-    "seed_planets": true
+    "seed_planets": false
   },
   "pve_factions": {
     "enabled": true,

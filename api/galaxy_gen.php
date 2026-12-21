@@ -2043,7 +2043,7 @@ function derive_planet_deposits(string $planetClass, bool $inHz, float $massEart
  *   planets: array
  * }
  */
-function generate_star_system(int $galaxyIdx, int $systemIdx): array
+function generate_star_system_metadata(int $galaxyIdx, int $systemIdx): array
 {
     [$x, $y, $z] = galactic_position($galaxyIdx, $systemIdx);
     $galacticPolar = galactic_polar_from_cartesian((float)$x, (float)$y, (float)$z);
@@ -2078,18 +2078,6 @@ function generate_star_system(int $galaxyIdx, int $systemIdx): array
     [$hzIn, $hzOut] = habitable_zone_au($star['luminosity_solar']);
     $frostLine      = frost_line_au($star['luminosity_solar']);
 
-    $planets = generate_planets($star, $galaxyIdx, $systemIdx, $displayName, [
-        'is_binary' => $isBinary ? 1 : 0,
-        'is_circumbinary' => $isCircumbinary,
-        'companion_mass_solar' => $companion['mass_solar'] ?? null,
-        'companion_separation_au' => $companionSeparationAU,
-        'companion_eccentricity' => $companionEccentricity,
-    ]);
-
-    $freeComets = generate_free_comets_for_system($galaxyIdx, $systemIdx);
-    $roguePlanets = generate_rogue_planets_for_system($galaxyIdx, $systemIdx);
-    $bodies = build_system_body_catalog($planets, $freeComets, $roguePlanets);
-
     return array_merge($star, [
         'galaxy_index'  => $galaxyIdx,
         'system_index'  => $systemIdx,
@@ -2117,9 +2105,25 @@ function generate_star_system(int $galaxyIdx, int $systemIdx): array
         'companion_separation_au' => $companionSeparationAU,
         'companion_eccentricity' => $companionEccentricity,
         'stability_critical_au' => $criticalOrbitAU,
-        'planets'       => $planets,
-        'free_comets'   => $freeComets,
-        'rogue_planets' => $roguePlanets,
-        'bodies'        => $bodies,
     ]);
+}
+
+function generate_star_system(int $galaxyIdx, int $systemIdx): array
+{
+    $system = generate_star_system_metadata($galaxyIdx, $systemIdx);
+    $planets = generate_planets($system, $galaxyIdx, $systemIdx, (string)$system['name'], [
+        'is_binary' => (int)($system['is_binary'] ?? 0),
+        'is_circumbinary' => (int)($system['is_circumbinary'] ?? 0),
+        'companion_mass_solar' => $system['companion_mass_solar'] ?? null,
+        'companion_separation_au' => $system['companion_separation_au'] ?? null,
+        'companion_eccentricity' => $system['companion_eccentricity'] ?? null,
+    ]);
+    $freeComets = generate_free_comets_for_system($galaxyIdx, $systemIdx);
+    $roguePlanets = generate_rogue_planets_for_system($galaxyIdx, $systemIdx);
+    return $system + [
+        'planets' => $planets,
+        'free_comets' => $freeComets,
+        'rogue_planets' => $roguePlanets,
+        'bodies' => build_system_body_catalog($planets, $freeComets, $roguePlanets),
+    ];
 }
