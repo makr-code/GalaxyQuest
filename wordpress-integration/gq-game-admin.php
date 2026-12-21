@@ -57,6 +57,7 @@ add_action('admin_menu', 'gq_game_admin_register_menu');
 add_action('admin_post_gq_game_admin_database', 'gq_game_admin_handle_database');
 add_action('admin_post_gq_game_admin_export_review', 'gq_game_admin_handle_review_export');
 add_action('admin_post_gq_game_admin_overview', 'gq_game_admin_handle_overview');
+add_action('admin_post_gq_game_admin_npc_agents', 'gq_game_admin_handle_npc_agents');
 
 function gq_game_admin_valid_database_name(string $name): bool
 {
@@ -1278,6 +1279,7 @@ function gq_game_admin_render_page(): void
         'blueprints' => __('Vessel blueprints', 'gq-game-admin'),
         'fleets' => __('Fleets', 'gq-game-admin'),
         'research' => __('Research', 'gq-game-admin'),
+        'npc_agents' => __('NPC colony agents', 'gq-game-admin'),
         'content' => __('Content and assets', 'gq-game-admin'),
         'database' => __('Database', 'gq-game-admin'),
         'inspection' => __('Inspection', 'gq-game-admin'),
@@ -1349,6 +1351,8 @@ function gq_game_admin_render_page(): void
         gq_game_admin_render_fleets($environment);
     } elseif ($section === 'research') {
         gq_game_admin_render_research($environment);
+    } elseif ($section === 'npc_agents') {
+        gq_game_admin_render_npc_agents($environment);
     } elseif ($section === 'content') {
         gq_game_admin_render_game_area($section);
     } elseif ($section === 'database') {
@@ -1437,6 +1441,533 @@ function gq_game_admin_read_database(array $credentials, string $database, calla
         $driver->report_mode = $originalMode;
         $connection->close();
     }
+}
+
+/** @return array<string,list<string>> */
+function gq_game_admin_npc_agent_task_map(): array
+{
+    return [
+        'agricultural' => ['governance', 'population', 'sustainment', 'trade'],
+        'balanced' => ['governance', 'economy', 'population', 'logistics'],
+        'industrial' => ['governance', 'production', 'shipyard', 'logistics'],
+        'military' => ['governance', 'economy', 'shipyard', 'security'],
+        'mining' => ['governance', 'extraction', 'logistics', 'security'],
+        'research' => ['governance', 'research', 'economy', 'diplomacy'],
+    ];
+}
+
+/** @return array{operation:string,colony_id:int,specialization?:string,tasks?:string,budget?:int}|array{error:string} */
+function gq_game_admin_normalize_npc_agent_mutation(array $input): array
+{
+    $operation = is_string($input['agent_operation'] ?? null)
+        ? strtolower(trim($input['agent_operation']))
+        : '';
+    if (!in_array($operation, ['create', 'update', 'deactivate', 'activate', 'requeue'], true)) {
+        return ['error' => __('Unknown NPC colony agent operation.', 'gq-game-admin')];
+    }
+    $colonyRaw = $input['colony_id'] ?? null;
+    $colonyId = filter_var($colonyRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if ($colonyId === false) {
+        return ['error' => __('Select a valid colony ID.', 'gq-game-admin')];
+    }
+    $mutation = ['operation' => $operation, 'colony_id' => $colonyId];
+    if (!in_array($operation, ['create', 'update'], true)) {
+        return $mutation;
+    }
+    $specialization = is_string($input['specialization'] ?? null)
+        ? trim($input['specialization'])
+        : '';
+    $taskMap = gq_game_admin_npc_agent_task_map();
+    if (!array_key_exists($specialization, $taskMap)) {
+        return ['error' => __('Select a valid NPC colony specialization.', 'gq-game-admin')];
+    }
+    $budget = filter_var(
+        $input['hourly_budget_cents'] ?? null,
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 0, 'max_range' => 1000000000]]
+    );
+    if ($budget === false) {
+        return ['error' => __('NPC policy budget must be between 0 and 1,000,000,000 cents.', 'gq-game-admin')];
+    }
+    $mutation['specialization'] = $specialization;
+    try {
+        $mutation['tasks'] = json_encode(
+            $taskMap[$specialization],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        );
+    } catch (JsonException $error) {
+        return ['error' => __('Could not encode the NPC colony task policy.', 'gq-game-admin')];
+    }
+    $mutation['budget'] = $budget;
+    return $mutation;
+}
+
+/** @return array<string,mixed> */
+function gq_game_admin_write_database(array $credentials, string $database, callable $writer): array
+{
+    if (!gq_game_admin_valid_database_name($database)) {
+        return ['error' => __('Configure a valid database name first.', 'gq-game-admin')];
+    }
+    if (!extension_loaded('mysqli')) {
+        return ['error' => __('PHP ext-mysqli is required for controlled operations.', 'gq-game-admin')];
+    }
+    $connection = mysqli_init();
+    if ($connection === false) {
+        return ['error' => __('Could not initialize the game administration connection.', 'gq-game-admin')];
+    }
+    $driver = new mysqli_driver();
+    $originalMode = $driver->report_mode;
+    $driver->report_mode = MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT;
+    try {
+        if (
+            !$connection->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5)
+            || !$connection->options(MYSQLI_OPT_READ_TIMEOUT, 10)
+            || !$connection->real_connect(
+                $credentials['host'],
+                $credentials['user'],
+                $credentials['password'],
+                $database,
+                $credentials['port']
+            )
+        ) {
+            return ['error' => __('Could not connect for the controlled NPC operation.', 'gq-game-admin')];
+        }
+        if (!$connection->set_charset('utf8mb4')) {
+            return ['error' => __('Could not set the game administration character set.', 'gq-game-admin')];
+        }
+        $identity = $connection->query('SELECT DATABASE() AS db_name')->fetch_assoc();
+        if (!is_array($identity) || ($identity['db_name'] ?? null) !== $database) {
+            return ['error' => __('The connected database identity does not match.', 'gq-game-admin')];
+        }
+        $connection->begin_transaction();
+        try {
+            $result = $writer($connection);
+            if (isset($result['error'])) {
+                $connection->rollback();
+                return $result;
+            }
+            $connection->commit();
+            return $result;
+        } catch (mysqli_sql_exception $error) {
+            $connection->rollback();
+            return ['error' => __(
+                'The NPC operation failed and was rolled back. Review the game schema and database grants.',
+                'gq-game-admin'
+            )];
+        }
+    } catch (mysqli_sql_exception $error) {
+        return ['error' => __(
+            'Could not apply the NPC operation. Check the connection, game schema and UPDATE grants.',
+            'gq-game-admin'
+        )];
+    } finally {
+        $driver->report_mode = $originalMode;
+        $connection->close();
+    }
+}
+
+/** @return array<string,mixed> */
+function gq_game_admin_apply_npc_agent_mutation(
+    array $credentials,
+    string $database,
+    array $mutation
+): array {
+    return gq_game_admin_write_database(
+        $credentials,
+        $database,
+        static function (mysqli $connection) use ($mutation): array {
+            $operation = $mutation['operation'];
+            $colonyId = $mutation['colony_id'];
+            if ($operation === 'create') {
+                $statement = $connection->prepare(
+                    'SELECT c.id,c.user_id,u.control_type '
+                    . 'FROM colonies c JOIN users u ON u.id=c.user_id '
+                    . 'WHERE c.id=? AND u.control_type="npc_engine" AND u.auth_enabled=0 '
+                    . 'AND u.deleted_at IS NULL LIMIT 1'
+                );
+                $statement->bind_param('i', $colonyId);
+                $statement->execute();
+                $owned = $statement->get_result()->fetch_assoc();
+                $statement->close();
+                if (!is_array($owned)) {
+                    return ['error' => __('Only active NPC-owned colonies can receive an agent group.', 'gq-game-admin')];
+                }
+                $parent = (int)$owned['user_id'];
+                $statement = $connection->prepare(
+                    'INSERT INTO npc_colony_agents '
+                    . '(colony_id,parent_user_id,specialization,tasks_json,hourly_budget_cents,enabled) '
+                    . 'VALUES (?,?,?,?,?,1) '
+                    . 'ON DUPLICATE KEY UPDATE specialization=VALUES(specialization),'
+                    . 'tasks_json=VALUES(tasks_json),hourly_budget_cents=VALUES(hourly_budget_cents),enabled=1'
+                );
+                $statement->bind_param(
+                    'iisss',
+                    $colonyId,
+                    $parent,
+                    $mutation['specialization'],
+                    $mutation['tasks'],
+                    $mutation['budget']
+                );
+                $statement->execute();
+                $statement->close();
+                return ['success' => true, 'message' => __('NPC colony agent created or restored.', 'gq-game-admin')];
+            }
+            $statement = $connection->prepare(
+                'SELECT colony_id,parent_user_id,enabled FROM npc_colony_agents WHERE colony_id=? LIMIT 1'
+            );
+            $statement->bind_param('i', $colonyId);
+            $statement->execute();
+            $agent = $statement->get_result()->fetch_assoc();
+            $statement->close();
+            if (!is_array($agent)) {
+                return ['error' => __('The NPC colony agent does not exist.', 'gq-game-admin')];
+            }
+            if ($operation === 'update') {
+                $statement = $connection->prepare(
+                    'UPDATE npc_colony_agents '
+                    . 'SET specialization=?,tasks_json=?,hourly_budget_cents=? WHERE colony_id=?'
+                );
+                $statement->bind_param(
+                    'ssii',
+                    $mutation['specialization'],
+                    $mutation['tasks'],
+                    $mutation['budget'],
+                    $colonyId
+                );
+            } elseif ($operation === 'deactivate') {
+                $statement = $connection->prepare(
+                    'UPDATE npc_colony_agents SET enabled=0 WHERE colony_id=?'
+                );
+                $statement->bind_param('i', $colonyId);
+            } elseif ($operation === 'activate') {
+                $statement = $connection->prepare(
+                    'UPDATE npc_colony_agents SET enabled=1 WHERE colony_id=?'
+                );
+                $statement->bind_param('i', $colonyId);
+            } else {
+                $statement = $connection->prepare(
+                    'UPDATE npc_colony_agents SET last_window=NULL,updated_at=CURRENT_TIMESTAMP '
+                    . 'WHERE colony_id=?'
+                );
+                $statement->bind_param('i', $colonyId);
+            }
+            $statement->execute();
+            $statement->close();
+            return ['success' => true, 'message' => __(
+                'NPC colony agent policy updated.',
+                'gq-game-admin'
+            )];
+        }
+    );
+}
+
+/** @return array<string,mixed> */
+function gq_game_admin_process_npc_agents_request(array $input): array
+{
+    if (!current_user_can('manage_options')) {
+        wp_die(esc_html__('You are not allowed to administer GalaxyQuest.', 'gq-game-admin'), '', ['response' => 403]);
+    }
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        wp_die(esc_html__('NPC agent operations require POST.', 'gq-game-admin'), '', ['response' => 405]);
+    }
+    $environment = $input['environment'] ?? null;
+    if (!in_array($environment, ['staging', 'production'], true)) {
+        wp_die(esc_html__('Unknown game administration environment.', 'gq-game-admin'), '', ['response' => 400]);
+    }
+    $nonce = $input['_wpnonce'] ?? null;
+    if (
+        !is_string($nonce)
+        || wp_verify_nonce(wp_unslash($nonce), 'gq_game_admin_npc_agents_' . $environment) === false
+    ) {
+        wp_die(esc_html__('NPC agent security check failed.', 'gq-game-admin'), '', ['response' => 403]);
+    }
+    $mutation = gq_game_admin_normalize_npc_agent_mutation($input);
+    if (isset($mutation['error'])) {
+        return $mutation;
+    }
+    $target = gq_game_admin_inspection_target($environment);
+    if (isset($target['error'])) {
+        return $target;
+    }
+    return gq_game_admin_apply_npc_agent_mutation(
+        $target['credentials'],
+        $target['database'],
+        $mutation
+    );
+}
+
+function gq_game_admin_handle_npc_agents(): void
+{
+    $environment = $_POST['environment'] ?? 'staging';
+    $result = gq_game_admin_process_npc_agents_request($_POST);
+    $notice = isset($result['error'])
+        ? ['type' => 'error', 'message' => $result['error']]
+        : ['type' => 'success', 'message' => $result['message']];
+    $key = 'gq_game_admin_notice_' . get_current_user_id();
+    delete_transient($key);
+    if (!set_transient($key, $notice, 60) && get_transient($key) !== $notice) {
+        wp_die(esc_html__('Could not store the NPC operation result.', 'gq-game-admin'));
+    }
+    if (!wp_safe_redirect(admin_url(
+        'admin.php?page=gq-game-admin&section=npc_agents&environment=' . rawurlencode((string)$environment)
+    ))) {
+        wp_die(esc_html__('Could not redirect to NPC colony administration.', 'gq-game-admin'));
+    }
+    exit;
+}
+
+/** @return array<string,mixed> */
+function gq_game_admin_query_npc_agents(array $credentials, string $database, array $filters = []): array
+{
+    return gq_game_admin_read_database($credentials, $database, static function (mysqli $connection) use ($filters): array {
+        $stats = $connection->query(
+            'SELECT COUNT(*) AS total,SUM(enabled=1) AS enabled,'
+            . 'COUNT(DISTINCT parent_user_id) AS parents,'
+            . 'SUM(last_window IS NULL) AS never_decided,'
+            . 'MAX(updated_at) AS latest_update '
+            . 'FROM npc_colony_agents'
+        )->fetch_assoc();
+        $actions = [];
+        $actionResult = $connection->query(
+            'SELECT action_type,specialization,COUNT(*) AS decisions,'
+            . 'SUM(applied=1) AS applied '
+            . 'FROM npc_colony_agent_decisions '
+            . 'WHERE decision_window>=FLOOR(UNIX_TIMESTAMP()/3600)-24 '
+            . 'GROUP BY action_type,specialization '
+            . 'ORDER BY decisions DESC'
+        );
+        while (($row = $actionResult->fetch_assoc()) !== null) {
+            $actions[] = $row;
+        }
+        $actionResult->free();
+
+        $where = ['1=1'];
+        $parameters = [];
+        if (($filters['specialization'] ?? '') !== '') {
+            $where[] = 'a.specialization=?';
+            $parameters[] = $filters['specialization'];
+        }
+        if (($filters['enabled'] ?? '') !== '') {
+            $where[] = 'a.enabled=?';
+            $parameters[] = $filters['enabled'];
+        }
+        if (($filters['search'] ?? '') !== '') {
+            $where[] = '(LOCATE(?,c.name)>0 OR CAST(c.id AS CHAR)=?)';
+            $parameters[] = $filters['search'];
+            $parameters[] = $filters['search'];
+        }
+        $result = $connection->execute_query(
+            'SELECT a.colony_id,a.parent_user_id,a.specialization,a.tasks_json,'
+            . 'a.hourly_budget_cents,a.enabled,a.last_window,a.summary_json,a.updated_at,'
+            . 'c.name AS colony_name,c.colony_type,u.username AS parent_name '
+            . 'FROM npc_colony_agents a '
+            . 'JOIN colonies c ON c.id=a.colony_id '
+            . 'JOIN users u ON u.id=a.parent_user_id '
+            . 'WHERE ' . implode(' AND ', $where) . ' '
+            . 'ORDER BY a.updated_at DESC,a.colony_id ASC LIMIT 100',
+            $parameters
+        );
+        $agents = $result->fetch_all(MYSQLI_ASSOC);
+        $result->free();
+
+        $history = [];
+        $historyWhere = ['1=1'];
+        $historyParameters = [];
+        if (($filters['action'] ?? '') !== '') {
+            $historyWhere[] = 'd.action_type=?';
+            $historyParameters[] = $filters['action'];
+        }
+        if (($filters['search'] ?? '') !== '') {
+            $historyWhere[] = '(LOCATE(?,c.name)>0 OR CAST(d.colony_id AS CHAR)=?)';
+            $historyParameters[] = $filters['search'];
+            $historyParameters[] = $filters['search'];
+        }
+        $historyResult = $connection->execute_query(
+            'SELECT d.id,d.colony_id,d.parent_user_id,d.decision_window,d.specialization,'
+            . 'd.action_type,d.applied,d.remaining_budget_cents,d.details_json,d.created_at,'
+            . 'c.name AS colony_name,u.username AS parent_name '
+            . 'FROM npc_colony_agent_decisions d '
+            . 'JOIN colonies c ON c.id=d.colony_id '
+            . 'JOIN users u ON u.id=d.parent_user_id '
+            . 'WHERE ' . implode(' AND ', $historyWhere) . ' '
+            . 'ORDER BY d.id DESC LIMIT 100',
+            $historyParameters
+        );
+        $history = $historyResult->fetch_all(MYSQLI_ASSOC);
+        $historyResult->free();
+
+        return [
+            'stats' => $stats ?: [],
+            'actions' => $actions,
+            'agents' => $agents,
+            'history' => $history,
+            'database' => $database,
+        ];
+    });
+}
+
+function gq_game_admin_npc_agent_filter_options(): array
+{
+    $specialization = is_string($_GET['agent_specialization'] ?? null)
+        ? trim($_GET['agent_specialization'])
+        : '';
+    $enabled = is_string($_GET['agent_enabled'] ?? null) ? trim($_GET['agent_enabled']) : '';
+    $action = is_string($_GET['agent_action'] ?? null) ? trim($_GET['agent_action']) : '';
+    $search = is_string($_GET['agent_search'] ?? null) ? trim($_GET['agent_search']) : '';
+    return [
+        'specialization' => array_key_exists(
+            $specialization,
+            gq_game_admin_npc_agent_task_map()
+        ) ? $specialization : '',
+        'enabled' => in_array($enabled, ['0', '1'], true) ? $enabled : '',
+        'action' => preg_match('/\A[a-z_]{1,40}\z/D', $action) === 1 ? $action : '',
+        'search' => substr($search, 0, 80),
+    ];
+}
+
+function gq_game_admin_render_npc_agents(string $environment): void
+{
+    echo '<h2>' . esc_html__('NPC colony agents', 'gq-game-admin') . '</h2><p>'
+        . esc_html__(
+            'Trace colony-level decisions and apply controlled policy changes. Decision history is append-only;'
+                . ' deactivation is reversible and never deletes historical evidence.',
+            'gq-game-admin'
+        ) . '</p>';
+    $target = gq_game_admin_inspection_target($environment);
+    if (isset($target['error'])) {
+        echo '<p class="notice notice-warning">' . esc_html($target['error']) . '</p>';
+        return;
+    }
+    $filters = gq_game_admin_npc_agent_filter_options();
+    $result = gq_game_admin_query_npc_agents($target['credentials'], $target['database'], $filters);
+    if (isset($result['error'])) {
+        echo '<p class="notice notice-error">' . esc_html($result['error']) . '</p>';
+        return;
+    }
+    $stats = $result['stats'];
+    echo '<ul class="widefat">';
+    foreach ([
+        'Agents' => (int)($stats['total'] ?? 0),
+        'Enabled' => (int)($stats['enabled'] ?? 0),
+        'Parent actors' => (int)($stats['parents'] ?? 0),
+        'Never decided' => (int)($stats['never_decided'] ?? 0),
+    ] as $label => $value) {
+        echo '<li><strong>' . esc_html__($label, 'gq-game-admin') . ':</strong> '
+            . esc_html(number_format_i18n($value)) . '</li>';
+    }
+    echo '</ul>';
+
+    echo '<form method="get" action="' . esc_url(admin_url('admin.php')) . '">';
+    echo '<input type="hidden" name="page" value="gq-game-admin">';
+    echo '<input type="hidden" name="section" value="npc_agents">';
+    echo '<input type="hidden" name="environment" value="' . esc_attr($environment) . '">';
+    echo '<p><label>' . esc_html__('Search colony', 'gq-game-admin')
+        . ' <input type="search" name="agent_search" value="' . esc_attr($filters['search']) . '"></label> '
+        . '<label>' . esc_html__('Specialization', 'gq-game-admin')
+        . ' <select name="agent_specialization"><option value="">' . esc_html__('All', 'gq-game-admin') . '</option>';
+    foreach (array_keys(gq_game_admin_npc_agent_task_map()) as $specialization) {
+        echo '<option value="' . esc_attr($specialization) . '"'
+            . selected($filters['specialization'], $specialization, false) . '>'
+            . esc_html(ucfirst($specialization)) . '</option>';
+    }
+    echo '</select></label> <label>' . esc_html__('State', 'gq-game-admin')
+        . ' <select name="agent_enabled"><option value="">' . esc_html__('All', 'gq-game-admin') . '</option>'
+        . '<option value="1"' . selected($filters['enabled'], '1', false) . '>'
+        . esc_html__('Enabled', 'gq-game-admin') . '</option><option value="0"'
+        . selected($filters['enabled'], '0', false) . '>' . esc_html__('Disabled', 'gq-game-admin')
+        . '</option></select></label> <label>' . esc_html__('Decision action', 'gq-game-admin')
+        . ' <input type="text" name="agent_action" value="' . esc_attr($filters['action']) . '"></label> '
+        . '<button class="button" type="submit">' . esc_html__('Filter', 'gq-game-admin') . '</button></p></form>';
+
+    echo '<h3>' . esc_html__('Actions in the last 24 hours', 'gq-game-admin') . '</h3>';
+    echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Action', 'gq-game-admin')
+        . '</th><th>' . esc_html__('Specialization', 'gq-game-admin') . '</th><th>'
+        . esc_html__('Decisions', 'gq-game-admin') . '</th><th>' . esc_html__('Applied', 'gq-game-admin')
+        . '</th></tr></thead><tbody>';
+    foreach ($result['actions'] as $action) {
+        echo '<tr><td>' . esc_html((string)$action['action_type']) . '</td><td>'
+            . esc_html((string)$action['specialization']) . '</td><td>'
+            . esc_html(number_format_i18n((int)$action['decisions'])) . '</td><td>'
+            . esc_html(number_format_i18n((int)$action['applied'])) . '</td></tr>';
+    }
+    echo '</tbody></table>';
+
+    echo '<h3>' . esc_html__('Create or restore an agent group', 'gq-game-admin') . '</h3>';
+    echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" '
+        . 'name="action" value="gq_game_admin_npc_agents"><input type="hidden" name="environment" value="'
+        . esc_attr($environment) . '"><input type="hidden" name="agent_operation" value="create">';
+    wp_nonce_field('gq_game_admin_npc_agents_' . $environment);
+    echo '<p><label>' . esc_html__('NPC colony ID', 'gq-game-admin')
+        . ' <input type="number" min="1" name="colony_id" required></label> '
+        . '<label>' . esc_html__('Specialization', 'gq-game-admin') . ' <select name="specialization">';
+    foreach (array_keys(gq_game_admin_npc_agent_task_map()) as $specialization) {
+        echo '<option value="' . esc_attr($specialization) . '">' . esc_html(ucfirst($specialization))
+            . '</option>';
+    }
+    echo '</select></label> <label>' . esc_html__('Budget cents', 'gq-game-admin')
+        . ' <input type="number" min="0" max="1000000000" name="hourly_budget_cents" value="10000000" required>'
+        . '</label> <button class="button button-primary" type="submit">'
+        . esc_html__('Create / restore', 'gq-game-admin') . '</button></p></form>';
+
+    echo '<h3>' . esc_html__('Colony agent policies', 'gq-game-admin') . '</h3>';
+    echo '<table class="widefat striped"><thead><tr><th>Colony</th><th>Parent</th><th>'
+        . esc_html__('Specialization', 'gq-game-admin') . '</th><th>'
+        . esc_html__('Budget', 'gq-game-admin') . '</th><th>'
+        . esc_html__('Last decision', 'gq-game-admin') . '</th><th>'
+        . esc_html__('State', 'gq-game-admin') . '</th><th>'
+        . esc_html__('Apply', 'gq-game-admin') . '</th></tr></thead><tbody>';
+    foreach ($result['agents'] as $agent) {
+        $summary = json_decode((string)$agent['summary_json'], true);
+        $lastAction = is_array($summary) ? (string)($summary['action'] ?? 'observe') : 'never';
+        echo '<tr><td>#' . esc_html((string)$agent['colony_id']) . ' '
+            . esc_html((string)$agent['colony_name']) . '</td><td>'
+            . esc_html((string)$agent['parent_name']) . '</td><td>'
+            . esc_html((string)$agent['specialization']) . '</td><td>'
+            . esc_html(number_format_i18n((int)$agent['hourly_budget_cents'])) . '</td><td>'
+            . esc_html($lastAction . ' / window ' . ($agent['last_window'] ?? '—')) . '</td><td>'
+            . esc_html((int)$agent['enabled'] === 1 ? __('Enabled', 'gq-game-admin') : __('Disabled', 'gq-game-admin'))
+            . '</td><td>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        echo '<input type="hidden" name="action" value="gq_game_admin_npc_agents">'
+            . '<input type="hidden" name="environment" value="' . esc_attr($environment) . '">'
+            . '<input type="hidden" name="colony_id" value="' . esc_attr((string)$agent['colony_id']) . '">';
+        wp_nonce_field('gq_game_admin_npc_agents_' . $environment);
+        echo '<select name="specialization">';
+        foreach (array_keys(gq_game_admin_npc_agent_task_map()) as $specialization) {
+            echo '<option value="' . esc_attr($specialization) . '"'
+                . selected((string)$agent['specialization'], $specialization, false) . '>'
+                . esc_html(ucfirst($specialization)) . '</option>';
+        }
+        echo '</select> <input type="number" min="0" max="1000000000" name="hourly_budget_cents" value="'
+            . esc_attr((string)$agent['hourly_budget_cents']) . '">';
+        echo '<p><button class="button" name="agent_operation" value="update">'
+            . esc_html__('Save', 'gq-game-admin') . '</button> '
+            . '<button class="button" name="agent_operation" value="requeue">'
+            . esc_html__('Requeue', 'gq-game-admin') . '</button> '
+            . '<button class="button" name="agent_operation" value="'
+            . ((int)$agent['enabled'] === 1 ? 'deactivate' : 'activate') . '">'
+            . esc_html((int)$agent['enabled'] === 1 ? __('Deactivate', 'gq-game-admin') : __('Activate', 'gq-game-admin'))
+            . '</button></p></form></td></tr>';
+    }
+    echo '</tbody></table>';
+
+    echo '<h3>' . esc_html__('Decision trace', 'gq-game-admin') . '</h3>';
+    echo '<table class="widefat striped"><thead><tr><th>ID</th><th>Window</th><th>Colony</th><th>Parent</th>'
+        . '<th>' . esc_html__('Action', 'gq-game-admin') . '</th><th>'
+        . esc_html__('Applied', 'gq-game-admin') . '</th><th>'
+        . esc_html__('Remaining budget', 'gq-game-admin') . '</th><th>Trace</th></tr></thead><tbody>';
+    foreach ($result['history'] as $decision) {
+        echo '<tr><td>' . esc_html((string)$decision['id']) . '</td><td>'
+            . esc_html((string)$decision['decision_window']) . '</td><td>#'
+            . esc_html((string)$decision['colony_id']) . ' ' . esc_html((string)$decision['colony_name'])
+            . '</td><td>' . esc_html((string)$decision['parent_name']) . '</td><td>'
+            . esc_html((string)$decision['action_type']) . '</td><td>'
+            . esc_html((int)$decision['applied'] === 1 ? 'yes' : 'no') . '</td><td>'
+            . esc_html(number_format_i18n((int)$decision['remaining_budget_cents'])) . '</td><td><details><summary>'
+            . esc_html__('Inspect', 'gq-game-admin') . '</summary><pre>'
+            . esc_html((string)$decision['details_json']) . '</pre></details></td></tr>';
+    }
+    echo '</tbody></table>';
 }
 
 /** @return array<string,int|string> */

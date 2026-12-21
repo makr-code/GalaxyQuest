@@ -6,6 +6,7 @@ namespace GalaxyQuest\Setup;
 
 use FactionHomeworldSeeder;
 use GalaxyQuest\Economy\OnDemandEconomy;
+use GalaxyQuest\Simulation\NpcColonyAgentRegistry;
 use InvalidArgumentException;
 use PDO;
 use RuntimeException;
@@ -13,6 +14,7 @@ use Throwable;
 
 require_once __DIR__ . '/FactionHomeworldSeeder.php';
 require_once __DIR__ . '/../src/Economy/OnDemandEconomy.php';
+require_once __DIR__ . '/../src/Simulation/NpcColonyAgentRegistry.php';
 
 final class WorldPopulationSeeder
 {
@@ -87,6 +89,7 @@ final class WorldPopulationSeeder
             'fleets_created' => 0,
             'trade_routes_created' => 0,
             'member_actors_bound' => 0,
+            'colony_agents_created' => 0,
             'skipped' => 0,
             'dry_run' => $dryRun,
             'worlds' => [],
@@ -126,6 +129,9 @@ final class WorldPopulationSeeder
             $result['worlds'][] = $world;
         }
         $result['member_actors_bound'] = $this->seedMemberEconomies($version, $now, $dryRun);
+        $result['colony_agents_created'] = $dryRun
+            ? 0
+            : (new NpcColonyAgentRegistry($this->db))->synchronize();
         return $result;
     }
 

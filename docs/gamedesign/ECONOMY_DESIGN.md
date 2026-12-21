@@ -134,8 +134,31 @@ Der vorhandene globale Stunden-Tick entscheidet je Akteur/UTC-Fenster atomar,
 auch bei Force-Wiederholung nur einmal. Ausschließlich dessen gebundene Kolonie
 wird on-demand abgerechnet; ein Rückstand verschiebt Orders in das nächste
 Fenster. Kein periodischer Produktionsscan, keine Konten-/Planetenübernahme,
-keine Waren- oder Credit-Zuschüsse. Der gebundene Akteur nutzt nicht gleichzeitig
-die alte Mehrfach-Bau-/Forschungs-/Schiffsentscheidung.
+keine Waren- oder Credit-Zuschüsse. Diese Bindung ist die zivilisationsweite
+Finanz- und Marktrolle des Eltern-Akteurs.
+
+`migrate_npc_colony_agents_v1.sql` ergänzt darunter eine persistente
+Kolonie-Agentengruppe pro NPC-eigener Dauer-Kolonie. Die 44
+`npc_engine`-Konten bleiben damit die strategischen Eltern; die
+Agentengruppen vertreten ihre einzelnen Kolonien als spezialisierte lokale
+Gouverneure, Wirtschafts-, Forschungs-, Werft-, Logistik- und Sicherheitsrollen.
+Jede Gruppe besitzt ihr eigenes Policy-Budget aus der aktiven
+NPC-Budgetkonfiguration; lokale Bestände bleiben zusätzlich verbindlich, es wird
+nicht aus dem Elternkonto erfunden oder verteilt.
+
+Der globale Tick synchronisiert neue NPC-Kolonien idempotent und bewertet je
+Fenster maximal 2.048 fällige Koloniegruppen, intern in atomaren 128er
+Write-Chunks. Unverarbeitete Gruppen bleiben
+persistiert und rotieren deterministisch in das nächste Fenster. Eine Gruppe
+führt höchstens eine eigene Entscheidung aus: Ausbau, Forschung, Schiffbau,
+Flotten-/Expansionsprüfung oder Diplomatie. Erfolgreiche Kosten werden vor dem
+Schreiben gegen das Gruppenbudget und den Kolonievorrat geprüft; `summary_json`
+bewahrt den letzten Aktionsstatus, damit Force-Wiederholungen denselben
+Kolonie-Akteur nicht erneut im selben Stundenfenster ausführen. Zusätzlich
+schreibt `npc_colony_agent_decisions` jede Entscheidung append-only; der
+WordPress-Operator kann sie nach Trace, Aktion, Eltern-Akteur und Kolonie
+analysieren, ohne den historischen Nachweis beim Ändern einer Agentenrichtlinie
+zu verändern.
 
 Echte Klassenbedürfnisse und freigeschaltete Produktionsrezepte liefern den
 Bruttobedarf für sechs Stunden plus zwei Sicherheitsstunden (Subsistenz: vier).
@@ -150,8 +173,10 @@ Limits stammen aus tatsächlichen Galaxie-Quotes (Buy +10%, Sell −10%).
 Routen benötigen weiterhin reale Finanzierung und Reisezeit; Langstrecken,
 Teilmengen und verzögerte Zustellung können trotz Reserve zu Engpässen führen.
 Status/Preview-CLI und NPC-Logs zeigen Bedarf, Budget, Orders und Aufschübe.
-Neue Bauentscheidungen sind nicht enthalten. Freiwillige Spieleranfragen mit
-Fristen sind im folgenden begrenzten Block umgesetzt.
+Der finanzierte Standing-Order-Block führt keine zweite freie Bau-Schleife aus;
+Ausbau und weitere lokale Ressortentscheidungen kommen ausschließlich aus dem
+persistierten Kolonie-Agentenlauf. Freiwillige Spieleranfragen mit Fristen sind
+im folgenden begrenzten Block umgesetzt.
 
 Ein Kaufauftrag reserviert sofort Menge × Limitpreis aus dem Besitzerkonto;
 ein Verkaufsauftrag reserviert die tatsächlichen Waren über denselben Ledger.

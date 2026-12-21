@@ -130,11 +130,11 @@ function npc_load_behavior_script(PDO $db, string $faction): ?string
  * 
  * @param PDO $db Database connection
  * @param int $userId User ID
- * @param string $faction Faction code
+ * @param array<string, mixed>|string $faction Faction row or code
  * @param array $action Action from behavior script
  * @return array ['ok' => bool, 'executed' => bool, 'reason' => string, ...]
  */
-function npc_execute_behavior_action(PDO $db, int $userId, string $faction, array $action): array
+function npc_execute_behavior_action(PDO $db, int $userId, array|string $faction, array $action): array
 {
     $type = $action['type'] ?? null;
 
@@ -144,6 +144,11 @@ function npc_execute_behavior_action(PDO $db, int $userId, string $faction, arra
 
     switch ($type) {
         case 'generate_quest':
+            if (!is_array($faction)) {
+                $statement = $db->prepare('SELECT * FROM npc_factions WHERE code=? LIMIT 1');
+                $statement->execute([$faction]);
+                $faction = $statement->fetch(PDO::FETCH_ASSOC) ?: [];
+            }
             return npc_pve_apply_quest_action($db, $userId, $faction, $action);
 
         case 'send_message':
@@ -184,22 +189,35 @@ function npc_execute_behavior_action(PDO $db, int $userId, string $faction, arra
 function npc_log_behavior_script_decision(PDO $db, int $userId, string $faction, array $action, array $context): void
 {
     try {
-        // Try to use existing logging table
+        $factionStatement = $db->prepare('SELECT id FROM npc_factions WHERE code=? LIMIT 1');
+        $factionStatement->execute([$faction]);
+        $factionId = (int)$factionStatement->fetchColumn();
+        if ($factionId < 1) {
+            return;
+        }
+        $standing = (int)($context['standing'] ?? 0);
+        $rawOutput = json_encode([
+            'action' => $action,
+            'context' => $context,
+        ], JSON_THROW_ON_ERROR);
         $stmt = $db->prepare("
             INSERT INTO npc_llm_decision_log
-            (user_id, faction, decision_type, decision_json, context_json, decision_timestamp)
-            VALUES (?, ?, ?, ?, ?, NOW())
+            (user_id,faction_id,faction_code,action_key,confidence,
+             standing_before,standing_after,status,reasoning,raw_output,executed,error_message)
+            VALUES (?,?,?,?,1.0,?,?, 'ok',?, ?,0,'')
         ");
 
         $stmt->execute([
             $userId,
+            $factionId,
             $faction,
             'behavior_script:' . ($action['type'] ?? 'unknown'),
-            json_encode($action),
-            json_encode($context)
+            $standing,
+            $standing,
+            'Behavior script decision.',
+            $rawOutput,
         ]);
-    } catch (Exception $e) {
-        // Logging table might not exist, silently fail
+    } catch (PDOException|JsonException $e) {
         error_log("Failed to log behavior script decision: " . $e->getMessage());
     }
 }

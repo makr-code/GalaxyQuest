@@ -89,6 +89,37 @@ $stalestNpcTickAgoS = $oldestNpcTickRow
     ? max(0, $now - strtotime($oldestNpcTickRow['last_npc_tick']))
     : null;
 
+$npcColonyAgents = [
+    'total' => 0,
+    'parent_actors' => 0,
+    'decided_current_window' => 0,
+    'pending' => 0,
+    'last_batch_evaluated' => 0,
+];
+try {
+    $currentWindow = intdiv($now, 3600);
+    $agentRow = $db->query(
+        'SELECT COUNT(*) AS total,COUNT(DISTINCT parent_user_id) AS parent_actors,'
+        . 'SUM(last_window=' . $currentWindow . ') AS decided_current_window,'
+        . 'SUM(last_window IS NULL OR last_window<' . $currentWindow . ') AS pending '
+        . 'FROM npc_colony_agents'
+    )->fetch(PDO::FETCH_ASSOC);
+    $npcColonyAgents = [
+        'total' => (int)($agentRow['total'] ?? 0),
+        'parent_actors' => (int)($agentRow['parent_actors'] ?? 0),
+        'decided_current_window' => (int)($agentRow['decided_current_window'] ?? 0),
+        'pending' => (int)($agentRow['pending'] ?? 0),
+        'last_batch_evaluated' => (int)($db->query(
+            "SELECT state_value FROM app_state "
+            . "WHERE state_key='npc_colony_agents:last_evaluated' LIMIT 1"
+        )->fetchColumn() ?: 0),
+    ];
+} catch (PDOException $error) {
+    if ($error->getCode() !== '42S02') {
+        throw $error;
+    }
+}
+
 // ── Response ──────────────────────────────────────────────────────────────────
 json_ok([
     'generated_at' => date('Y-m-d\TH:i:s\Z'),
@@ -112,6 +143,7 @@ json_ok([
         'global_player_tick_ago_s'  => $npcPlayerTickLast > 0 ? ($now - $npcPlayerTickLast) : null,
         'stalest_npc_tick_ago_s'    => $stalestNpcTickAgoS,
         'stalest_npc_id'            => $oldestNpcTickRow ? (int)$oldestNpcTickRow['id'] : null,
+        'colony_agents'             => $npcColonyAgents,
     ],
     'faction_event' => [
         'active_type'  => $factionEventActiveType > 0 ? $factionEventActiveType : null,
