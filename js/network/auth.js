@@ -6,8 +6,31 @@ import { loadRuntimeModule } from '../runtime/runtime-module-loader.js';
 import { initializeStartScreen } from './start-screen.js';
 import { initializeStartMusicPlayer } from './start-music-player.js';
 import { initializeDraftWorld } from './draft-world.js';
-import { startAuthenticatedGame, shutdownAuthenticatedGame } from '../engine/runtime/server-game-session.js';
 import '../ui/prolog.js';
+
+let authenticatedGameModule = null;
+let authenticatedGameModulePromise = null;
+
+async function startAuthenticatedGame() {
+  authenticatedGameModulePromise ||= import('../engine/runtime/server-game-session.js');
+  authenticatedGameModule = await authenticatedGameModulePromise;
+  return authenticatedGameModule.startAuthenticatedGame();
+}
+
+function shutdownAuthenticatedGame() {
+  if (authenticatedGameModule) {
+    authenticatedGameModule.shutdownAuthenticatedGame();
+    return;
+  }
+  if (authenticatedGameModulePromise) {
+    void authenticatedGameModulePromise
+      .then((module) => {
+        authenticatedGameModule = module;
+        module.shutdownAuthenticatedGame();
+      })
+      .catch(() => {});
+  }
+}
 
 (async function () {
   if (window.__GQ_AUTH_BOOTSTRAP_LOCK === true) {
