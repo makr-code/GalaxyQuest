@@ -153,6 +153,17 @@ final class TraderRouteLogisticsTest extends TestCase
         return $db;
     }
 
+    public function testRouteQueryDatabaseErrorsPropagate(): void
+    {
+        $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $db->exec('CREATE TABLE trader_routes (id INTEGER, fleet_id INTEGER, status TEXT)');
+        $db->exec('CREATE TABLE fleets (id INTEGER, mission TEXT, return_time TEXT)');
+
+        $this->expectException(PDOException::class);
+        $this->expectExceptionMessage('funding_status');
+        process_route_transitions($db);
+    }
+
     public function testPlanningAcquiresAndLaunchesInOnePassAndStaleReplayDoesNotDebitTwice(): void
     {
         $routeId = $this->createRoute('food', 'planning', 25);
