@@ -139,6 +139,10 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
     );
     return registrationPromise;
   }
+  const registrationFacade = {
+    isActive: () => registration?.isActive() ?? false,
+    close: (...args) => registration?.close(...args),
+  };
 
   function openAuth(mode, trigger) {
     if (activeTrigger === trigger) {
@@ -184,17 +188,11 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
   });
   document.getElementById('start-register').addEventListener('click', async () => {
     if (registrationStarting || registration?.isActive()) return;
-    try {
-      await ensureRegistration();
-    } catch (error) {
-      report(`Registrierung konnte nicht geladen werden: ${error.message}`, 'error');
-      return;
-    }
+    registrationStarting = true;
     closeAuth();
     if (authDialog) return;
     closeContent();
     announcements.close();
-    registrationStarting = true;
     try {
       registrationView = onRegistrationTransition?.capture() || null;
     } catch (error) {
@@ -233,6 +231,15 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
       report(`Menüanimation nicht verfügbar: ${error.message}`, 'warn');
     }
     if (!registrationStarting) return;
+    try {
+      await ensureRegistration();
+    } catch (error) {
+      registrationStarting = false;
+      releaseMenuExit();
+      resumeFlightTourAfterRegistration();
+      report(`Registrierung konnte nicht geladen werden: ${error.message}`, 'error');
+      return;
+    }
     exitListeners?.abort();
     exitListeners = null;
     registrationStarting = false;
@@ -417,7 +424,7 @@ export function initializeStartScreen({ onResume, onMute, onFlightTour = () => t
 
   return {
     authRoot,
-    registration,
+    registration: registrationFacade,
     closeAuth,
     setActivity(title, text) {
       activity.textContent = title ? `${title} ${text}` : '';
